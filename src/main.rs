@@ -2473,7 +2473,8 @@ impl App {
 
     /// Open a new shell right after the active tab, starting in the active
     /// tab's working directory (falling back to the base path when there is no
-    /// active tab or its cwd can't be read), with no command to replay.
+    /// active tab or its cwd can't be read), with no command to replay. Keys go
+    /// to it at once (shell mode), even when opened from ricon mode.
     fn open_tab(&mut self) -> Result<(), Box<dyn Error>> {
         let cwd = self.tabs.get(self.active).and_then(Tab::cwd).unwrap_or_else(|| self.base.clone());
         let tab = Tab::spawn(self.pty_rows, self.pty_cols, &cwd, None)?;
@@ -2484,6 +2485,7 @@ impl App {
         let at = (self.active + 1).max(after_favorites).min(self.tabs.len());
         self.tabs.insert(at, tab);
         self.active = at;
+        self.focus = Focus::Shell;
         // `shown` holds positions into `tabs`; keep it in step now, not only on
         // the next tick — a whole burst of events is drained between two frames.
         self.refresh_shown();
@@ -2491,7 +2493,8 @@ impl App {
     }
 
     /// Spawn a subshell in the active tab, in the active shell's directory
-    /// (falling back to the base path), and focus it. The subshell shares the
+    /// (falling back to the base path), and focus it — keys go to it at once
+    /// (shell mode), even when opened from ricon mode. The subshell shares the
     /// tab's color and cannot be reordered independently of the tab.
     fn open_subshell(&mut self) -> Result<(), Box<dyn Error>> {
         let (rows, cols, base) = (self.pty_rows, self.pty_cols, self.base.clone());
@@ -2499,6 +2502,7 @@ impl App {
         let cwd = tab.cwd().unwrap_or(base);
         tab.shells.push(Shell::spawn(rows, cols, &cwd, None)?);
         tab.active = tab.shells.len() - 1;
+        self.focus = Focus::Shell;
         Ok(())
     }
 

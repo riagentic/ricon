@@ -35,7 +35,7 @@
 - Alt+m toggles the mode; Ctrl+f, a click on a tab or on the search row enter ricon mode; a click in the pane returns to shell mode
 - the sidebar and the pane are always framed (a mode switch never resizes a shell): the part keys go to wears a thick pastel frame, the other a thin gray one; in ricon mode the sidebar title reads ` ricon · tabs ` on the active colors and the pane hides its cursor
 - in ricon mode: typing filters the tabs, ↑/↓ pick a tab among the shown ones, Enter or Tab goes to its shell; with the filter empty, `+` expands tabs (name, shells, processes) and `-` collapses them to the name row only (inside a filter both are typed); the choice is persisted with the session
-- Esc in ricon mode resets the filter (every tab is visible again) and stays in ricon mode; only Alt+m, Enter, Tab or a click in the pane return to shell mode
+- Esc in ricon mode resets the filter (every tab is visible again) and stays in ricon mode; only Alt+m, Enter, Tab, a click in the pane or a new tab/subshell (Alt+t/n/s, which take the keys at once) return to shell mode
 
 ## Search row
 - before all tabs, there is one search line that filters tabs based on input

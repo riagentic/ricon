@@ -4548,6 +4548,17 @@ fn ricon_mode_types_a_filter_picks_tabs_and_keeps_esc_for_itself() {
 }
 
 #[test]
+fn a_new_tab_or_subshell_takes_the_keys() {
+    let mut app = test_app(&[1]);
+    app.focus = Focus::Tabs;
+    app.on_key(key(KeyCode::Char('n'), KeyModifiers::ALT)).expect("alt+n");
+    assert_eq!((app.focus, app.active, app.tabs.len()), (Focus::Shell, 1, 2), "Alt+n: the new tab's shell");
+    app.focus = Focus::Tabs;
+    app.on_key(key(KeyCode::Char('s'), KeyModifiers::ALT)).expect("alt+s");
+    assert_eq!((app.focus, app.tabs[1].active), (Focus::Shell, 1), "Alt+s: the new subshell");
+}
+
+#[test]
 fn the_part_keys_go_to_wears_the_thick_pastel_frame() {
     // Both parts are always framed (switching modes never resizes a shell);
     // the frame of the one keys go to is thick and pastel, the other thin.
