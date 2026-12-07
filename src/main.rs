@@ -2868,7 +2868,17 @@ fn draw(frame: &mut Frame, app: &mut App) {
     let typing = ricon_mode;
     let caret = if typing { "█" } else { "" };
     let search_style = if typing { Style::new().bold() } else { Style::new().fg(Color::DarkGray) };
-    frame.render_widget(Line::styled(format!(" ⌕ {}{caret}", app.search), search_style), search_area);
+    frame.render_widget(
+        Line::styled(
+            if app.search.is_empty() {
+                format!(" ⌕ {caret}")
+            } else {
+                format!(" Filter: {}{caret}", app.search)
+            },
+            search_style,
+        ),
+        search_area,
+    );
     // `list_offset` is the authoritative scroll position: the wheel moves it
     // and a changed active tab is revealed into it (see `reveal_active`), so
     // the render only honours it — nothing may yank the view back to the

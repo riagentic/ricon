@@ -3537,7 +3537,7 @@ fn search_starts_focused_and_filters_tabs() {
     assert_eq!(app.search, "bet");
     // The filtered list drives rendering and hit-testing.
     let buf = render(&mut app, W, H);
-    assert!(row_text(&buf, 1, W).contains("⌕ bet█"), "typed filter with caret");
+    assert!(row_text(&buf, 1, W).contains(" Filter: bet█"), "typed filter with caret");
     assert!(row_text(&buf, 2, W).contains("beta"), "first shown tab is the match");
     assert_eq!(app.tab_at_row(2), Some(1), "hit-testing follows the filter");
     // A dash inside a filter is typed (paths carry dashes), not a collapse.

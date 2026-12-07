@@ -39,7 +39,7 @@
 - Esc in ricon mode resets the filter (every tab is visible again) and stays in ricon mode; only Alt+m, Enter, Tab, a click in the pane or a new tab/subshell (Alt+t/n/s, which take the keys at once) return to shell mode
 
 ## Search row
-- before all tabs, there is one search line that filters tabs based on input
+- before all tabs, there is one search line that filters tabs based on input; empty it shows `⌕`, typed it reads `Filter: <text>`
 - search row can be selected by mouse
 - search row can be selected by Ctrl+f (enters ricon mode)
 - in ricon mode every typed key edits the filter (the row shows a caret); when the active tab drops out, the first match is picked
