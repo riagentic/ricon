@@ -1969,9 +1969,9 @@ fn render_spinner_is_braille_white_on_activity() {
     let braille = |buf: &Buffer, y: u16| {
         (0..W).find(|&x| matches!(cell(buf, x, y).symbol().chars().next(), Some('\u{2800}'..='\u{28FF}')))
     };
-    for tab in 0..2 {
-        app.tabs[tab].shells[0].process = "cargo".into();
-        app.tabs[tab].shells[0].animating = true;
+    for tab in &mut app.tabs[..2] {
+        tab.shells[0].process = "cargo".into();
+        tab.shells[0].animating = true;
     }
     let buf = render(&mut app, W, H);
     let (active_row, inactive_row) = (4, 8);

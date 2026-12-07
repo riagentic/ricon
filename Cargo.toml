@@ -7,7 +7,6 @@ description = "A fast terminal console with vertical tabs — per-tab shells, se
 authors = ["riagentic <riagentic@proton.me>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/riagentic/ricon"
-homepage = "https://github.com/riagentic/ricon"
 readme = "README.md"
 keywords = ["terminal", "tui", "console", "tabs", "ratatui"]
 categories = ["command-line-utilities", "command-line-interface"]
