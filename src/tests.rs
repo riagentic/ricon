@@ -132,7 +132,7 @@ fn test_app(shell_counts: &[usize]) -> App {
         pty_cols: 80,
         term_width: 80,
         sidebar_width: SIDEBAR_WIDTH,
-        dragging_sidebar: false,
+        dragging_sidebar: None,
         dragging_tab: None,
         list_offset: 0,
         sidebar_rows: 1000,
@@ -2362,23 +2362,37 @@ fn mouse_drag_resizes_sidebar() {
     app.on_mouse(event(MouseEventKind::Drag(MouseButton::Left), 2)).expect("drag past min");
     assert_eq!(app.sidebar_width, MIN_SIDEBAR_WIDTH, "clamped to minimum");
     app.on_mouse(event(MouseEventKind::Up(MouseButton::Left), 8)).expect("release");
-    assert!(!app.dragging_sidebar);
+    assert!(app.dragging_sidebar.is_none());
 
-    // The grab zone lives entirely inside the sidebar: the pane's own first
-    // column (past its frame) starts a text selection, it is not a resize handle.
+    // The pane's frame line grabs too, and follows the pointer without a jump.
+    let mut app = test_app(&[1]);
+    app.term_width = 80;
+    let pane_line = app.sidebar_width;
+    app.on_mouse(event(MouseEventKind::Down(MouseButton::Left), pane_line)).expect("grab the pane's line");
+    app.on_mouse(event(MouseEventKind::Drag(MouseButton::Left), pane_line)).expect("no move");
+    assert_eq!(app.sidebar_width, pane_line, "grabbing does not resize");
+    app.on_mouse(event(MouseEventKind::Drag(MouseButton::Left), 40)).expect("drag");
+    assert_eq!(app.sidebar_width, 40, "the pane's line sits under the pointer");
+    // So do the frame's top and bottom rows; the footer below does not.
+    for (row, grabs) in [(0, true), (app.pty_rows + 1, true), (app.pty_rows + 2, false)] {
+        let mut app = test_app(&[1]);
+        let col = app.sidebar_width - 1;
+        app.on_mouse(MouseEvent { row, ..event(MouseEventKind::Down(MouseButton::Left), col) })
+            .expect("press");
+        assert_eq!(app.dragging_sidebar.is_some(), grabs, "row {row}");
+    }
+
+    // Only the frame lines grab: the sidebar's last content column and the
+    // pane's first are content (a tab's button, a selection).
     let mut app = test_app(&[1]);
     app.term_width = 80;
     let pane_start = app.sidebar_width + 1;
     app.on_mouse(event(MouseEventKind::Down(MouseButton::Left), pane_start)).expect("pane edge");
-    assert!(!app.dragging_sidebar, "the pane's first column is not the resize handle");
+    assert!(app.dragging_sidebar.is_none(), "the pane's first column is not the resize handle");
     assert_eq!(app.selection.expect("selection").anchor.1, 0, "it selects from pane column 0");
-    // Two columns of handle, both on the sidebar side.
-    for col in [app.sidebar_width - 1, app.sidebar_width - 2] {
-        let mut app = test_app(&[1]);
-        app.term_width = 80;
-        app.on_mouse(event(MouseEventKind::Down(MouseButton::Left), col)).expect("grab");
-        assert!(app.dragging_sidebar, "column {col} grabs the border");
-    }
+    let mut app = test_app(&[1]);
+    app.on_mouse(event(MouseEventKind::Down(MouseButton::Left), app.sidebar_width - 2)).expect("press");
+    assert!(app.dragging_sidebar.is_none(), "the sidebar's last content column is not the handle");
 }
 
 #[test]

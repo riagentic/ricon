@@ -1368,7 +1368,9 @@ struct App {
     pty_cols: u16,
     term_width: u16,
     sidebar_width: u16,
-    dragging_sidebar: bool,
+    /// A sidebar resize under way: which frame line was grabbed, as its
+    /// distance from the sidebar's own right line (0, or 1 for the pane's).
+    dragging_sidebar: Option<u16>,
     /// Tab currently being dragged to a new position in the sidebar.
     dragging_tab: Option<usize>,
     /// First tab visible in the (scrolling) sidebar, captured each render so a
@@ -1490,7 +1492,7 @@ impl App {
             pty_cols: 80,
             term_width: 80,
             sidebar_width: SIDEBAR_WIDTH,
-            dragging_sidebar: false,
+            dragging_sidebar: None,
             dragging_tab: None,
             list_offset: 0,
             sidebar_rows: 0,
@@ -2255,29 +2257,27 @@ impl App {
             }
             _ => {}
         }
-        // The resize grab zone is the border column and the one left of it —
-        // both inside the sidebar. It must never reach into the pane: a zone
-        // one column wide there swallowed every selection started at the pane's
-        // left edge, and turned it into a sidebar drag instead.
-        // A tab's `auto` button is glued to that same right edge, so it wins on
-        // the cells it actually occupies — a click on a visible button must
-        // toggle it, never start a resize; the border column beside it still
-        // grabs, on that row like on every other.
-        let grab = self.sidebar_width.saturating_sub(2)..self.sidebar_width;
+        // The resize grab zone is the two frame lines between the parts — the
+        // sidebar's right one and the pane's left one — over their whole
+        // height. Neither holds content, so the grab never steals a click from
+        // a tab's buttons or a selection started at the pane's first column.
+        // The grabbed line follows the pointer: a grab on the pane's line does
+        // not jump the sidebar a column wider.
+        let grab = self.sidebar_width.saturating_sub(1)..=self.sidebar_width;
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left)
-                if grab.contains(&mouse.column) && self.auto_at(mouse.row, mouse.column).is_none() =>
+                if grab.contains(&mouse.column) && mouse.row <= self.pty_rows + 1 =>
             {
-                self.dragging_sidebar = true;
+                self.dragging_sidebar = Some(mouse.column + 1 - self.sidebar_width);
                 return Ok(());
             }
-            MouseEventKind::Drag(MouseButton::Left) if self.dragging_sidebar => {
+            MouseEventKind::Drag(MouseButton::Left) if let Some(offset) = self.dragging_sidebar => {
                 let max = self.term_width.saturating_sub(MIN_PANE_WIDTH).max(MIN_SIDEBAR_WIDTH);
-                self.sidebar_width = (mouse.column + 1).clamp(MIN_SIDEBAR_WIDTH, max);
+                self.sidebar_width = (mouse.column + 1).saturating_sub(offset).clamp(MIN_SIDEBAR_WIDTH, max);
                 return Ok(());
             }
-            MouseEventKind::Up(MouseButton::Left) if self.dragging_sidebar => {
-                self.dragging_sidebar = false;
+            MouseEventKind::Up(MouseButton::Left) if self.dragging_sidebar.is_some() => {
+                self.dragging_sidebar = None;
                 return Ok(());
             }
             // Clicks inside the sidebar: a tab's `auto` button toggles its

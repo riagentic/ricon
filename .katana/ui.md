@@ -6,7 +6,7 @@
 ## Selection & clipboard
 - left-drag in the terminal pane selects a block (rectangle): only the dragged columns on each row, copied row by row joined by newlines; the selected cells are painted in the selection color (never merely reversed — a reversal cancels itself out over text that is already inverse)
 - the selection is confined to the pane grid (dragging into the sidebar clamps to its first column) — sidebar/tab text is never selected or copied
-- the pane's first column starts a selection; the sidebar resize handle stays inside the sidebar
+- the pane's first column starts a selection; the sidebar resize handle is the two frame lines between the sidebar and the pane (over their whole height), never a content column
 - double-click selects the word under the cursor and copies it — a word keeps the punctuation that holds paths, URLs, flags and identifiers together; triple-click takes the whole logical line, soft-wrapped continuations included
 - releasing the drag copies the selection to the clipboard and to the primary selection
 - Ctrl+C and Esc are never shadowed in shell mode (see Modes): they always reach the shell; with a selection live they take the highlight down on their way through (the release already copied)
