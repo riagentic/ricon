@@ -409,9 +409,9 @@ fn is_shell_matches_shells_including_login_and_paths() {
 }
 
 #[test]
-fn version_is_0_4_3() {
-    // Kata meta.md: ricon app version is 0.4.3.
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.3");
+fn version_is_0_5_0() {
+    // Kata meta.md: ricon app version is 0.5.0.
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.5.0");
 }
 
 // ── theming ──────────────────────────────────────────────────────────────────

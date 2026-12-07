@@ -1,6 +1,6 @@
 [package]
 name = "ricon"
-version = "0.4.3"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.98"
 description = "A fast terminal console with vertical tabs — per-tab shells, session persistence, and live AI-agent model detection."
