@@ -1391,8 +1391,8 @@ struct App {
     branch_sampled: Instant,
     /// Sidebar search row text: filters the tab list as it is typed.
     search: String,
-    /// Where keys go: the shell (shell mode), the tab list (ricon mode) or the
-    /// search row inside ricon mode. See `Focus`.
+    /// Where keys go: the shell (shell mode) or the tab list and its filter
+    /// (ricon mode). See `Focus`.
     focus: Focus,
     /// Sidebar shows each tab's name row only (`-`), not its shells (`+`).
     collapsed: bool,
@@ -1464,15 +1464,13 @@ struct App {
 }
 
 /// Where keys go. `Shell`: everything the app does not claim reaches the
-/// active shell, Esc included (shell mode). `Tabs`: ricon mode — ↑/↓ pick a
-/// tab, `+`/`-` expand/collapse, Enter returns to the shell, Esc clears the
-/// search (or, with none, returns to the shell); nothing reaches the shell.
-/// `Search`: ricon mode with the search row typing.
+/// active shell, Esc included (shell mode). `Tabs`: ricon mode — typing
+/// filters the tabs, ↑/↓ pick one, Enter goes to its shell, Esc clears the
+/// filter; nothing reaches the shell (see `on_ricon_key`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Focus {
     Shell,
     Tabs,
-    Search,
 }
 
 impl App {
@@ -1498,7 +1496,7 @@ impl App {
             branch_cwd: None,
             branch_sampled: Instant::now(),
             search: String::new(),
-            focus: Focus::Search,
+            focus: Focus::Tabs,
             collapsed: false,
             shown: Vec::new(),
             proc_cursor: 0,
@@ -1841,7 +1839,7 @@ impl App {
             KeyCode::Char('w' | 'W') if ours => self.close_active(),
             // Ctrl+f opens the search row in ricon mode — the one Ctrl chord
             // ricon takes; Alt+f (readline forward-word) goes to the shell.
-            KeyCode::Char('f') if ctrl && !alt => self.focus = Focus::Search,
+            KeyCode::Char('f') if ctrl && !alt => self.focus = Focus::Tabs,
             KeyCode::Char('F') if ours => self.toggle_favorite(),
             KeyCode::Char('s' | 'S') if ours => self.open_subshell().unwrap_or_default(),
             KeyCode::Char('r' | 'R') if ours => self.tabs[self.active].active_shell_mut().replay(),
@@ -1874,36 +1872,32 @@ impl App {
         Ok(())
     }
 
-    /// A key in ricon mode (kata ui.md): it never reaches the shell. ↑/↓ pick
-    /// a tab among the shown ones, `+`/`-` expand/collapse the list, Enter
-    /// confirms (the search, then the tab), Esc clears the search — every tab
-    /// shows again — or, with no search, returns to the shell. While the search
-    /// row has focus, printable keys and Backspace edit the filter.
+    /// A key in ricon mode (kata ui.md): it never reaches the shell. Typing
+    /// and Backspace edit the filter, ↑/↓ pick a tab among the shown ones,
+    /// Enter or Tab goes to its shell, Esc clears the filter — every tab shows again —
+    /// and stays. `+`/`-` expand/collapse the list while the filter is empty;
+    /// inside a filter they are typed, as paths carry dashes.
     fn on_ricon_key(&mut self, key: KeyEvent) {
-        let typing = self.focus == Focus::Search;
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
             KeyCode::Up => self.navigate_tabs(-1),
             KeyCode::Down => self.navigate_tabs(1),
-            KeyCode::Enter if typing => self.focus = Focus::Tabs,
-            KeyCode::Enter => self.focus = Focus::Shell,
-            KeyCode::Esc if typing || !self.search.is_empty() => {
-                self.focus = Focus::Tabs;
+            KeyCode::Enter | KeyCode::Tab => self.focus = Focus::Shell,
+            KeyCode::Esc => {
                 self.search.clear();
                 self.selection = None;
                 self.refresh_shown();
             }
-            KeyCode::Esc => self.focus = Focus::Shell,
-            KeyCode::Backspace if typing => {
+            KeyCode::Backspace => {
                 self.search.pop();
                 self.filter_changed();
             }
-            KeyCode::Char(c) if typing && plain => {
+            KeyCode::Char('+' | '=') if plain && self.search.is_empty() => self.set_collapsed(false),
+            KeyCode::Char('-') if plain && self.search.is_empty() => self.set_collapsed(true),
+            KeyCode::Char(c) if plain => {
                 self.search.push(c);
                 self.filter_changed();
             }
-            KeyCode::Char('+' | '=') if plain => self.set_collapsed(false),
-            KeyCode::Char('-') if plain => self.set_collapsed(true),
             _ => {}
         }
     }
@@ -1958,6 +1952,13 @@ impl App {
         // The quit dialog and the cheat sheet are modal (kata app.md): a paste
         // must not reach the shell while either is open, like a key or a click.
         if self.confirm_quit.is_some() || self.help {
+            return Ok(());
+        }
+        // In ricon mode keys filter the tabs, and so does a paste: its first
+        // line goes to the filter, nothing to the shell.
+        if self.focus != Focus::Shell {
+            self.search.push_str(text.lines().next().unwrap_or_default());
+            self.filter_changed();
             return Ok(());
         }
         let Some(tab) = self.tabs.get(self.active) else {
@@ -2258,7 +2259,7 @@ impl App {
                     self.focus = Focus::Shell; // the command runs in the shell
                     self.tabs[index].shells[shell].replay();
                 } else if mouse.row == 1 {
-                    self.focus = Focus::Search;
+                    self.focus = Focus::Tabs;
                 } else if let Some((index, shell)) = self.shell_at_row(mouse.row)
                     && index < self.tabs.len()
                 {
@@ -2818,9 +2819,9 @@ fn draw(frame: &mut Frame, app: &mut App) {
     let pane = pane_frame.inner(pane_outer);
     frame.render_widget(pane_frame, pane_outer);
     let [search_area, list_area] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
-    // Search row (kata ui.md): filters the tab list as it is typed; a block
-    // caret marks focus (app start, Alt+f, or a click on the row).
-    let typing = app.focus == Focus::Search;
+    // Search row (kata ui.md): in ricon mode every typed key filters the tab
+    // list, so the block caret shows there whenever the mode is on.
+    let typing = ricon_mode;
     let caret = if typing { "█" } else { "" };
     let search_style = if typing { Style::new().bold() } else { Style::new().fg(Color::DarkGray) };
     frame.render_widget(Line::styled(format!(" ⌕ {}{caret}", app.search), search_style), search_area);
@@ -2935,10 +2936,11 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+PgUp / PgDn", "previous / next tab"),
     ("Alt+1 … Alt+9", "tab by number"),
     ("Alt+m", "ricon mode on / off"),
-    ("↑ / ↓ (ricon mode)", "pick a tab, Enter: go"),
+    ("type (ricon mode)", "filter the tabs"),
+    ("↑ / ↓ (ricon mode)", "pick a tab, Enter/Tab: go"),
     ("+ / - (ricon mode)", "expand / collapse tabs"),
-    ("Esc (ricon mode)", "clear search / back"),
-    ("Ctrl+f", "search tabs, Enter: keep"),
+    ("Esc (ricon mode)", "clear the filter"),
+    ("Ctrl+f", "ricon mode: search tabs"),
     ("Alt+Shift+f", "favorite (pinned on top)"),
     ("Alt+r", "replay the last command"),
     ("Alt+c", "copy mode on / off"),

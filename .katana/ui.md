@@ -34,15 +34,15 @@
 - two modes: shell mode (keys go to the shell or the app in it — Esc included) and ricon mode (keys drive the tab list, nothing reaches the shell)
 - Alt+m toggles the mode; Ctrl+f, a click on a tab or on the search row enter ricon mode; a click in the pane returns to shell mode
 - the sidebar and the pane are always framed (a mode switch never resizes a shell): the part keys go to wears a thick pastel frame, the other a thin gray one; in ricon mode the sidebar title reads ` ricon · tabs ` on the active colors and the pane hides its cursor
-- in ricon mode: ↑/↓ pick a tab among the shown ones, Enter goes to its shell, `+` expands tabs (name, shells, processes), `-` collapses them to the name row only; the choice is persisted with the session
-- Esc in ricon mode resets the search: the filter is cleared and every tab is visible again; with no search active, Esc returns to shell mode
+- in ricon mode: typing filters the tabs, ↑/↓ pick a tab among the shown ones, Enter or Tab goes to its shell; with the filter empty, `+` expands tabs (name, shells, processes) and `-` collapses them to the name row only (inside a filter both are typed); the choice is persisted with the session
+- Esc in ricon mode resets the filter (every tab is visible again) and stays in ricon mode; only Alt+m, Enter, Tab or a click in the pane return to shell mode
 
 ## Search row
 - before all tabs, there is one search line that filters tabs based on input
 - search row can be selected by mouse
 - search row can be selected by Ctrl+f (enters ricon mode)
-- typing filters the tabs; when the active tab drops out, the first match is picked; Enter confirms the filter and stays in ricon mode to pick a tab
-- Esc while typing clears the filter and stays in ricon mode (the key is consumed — an agent must not see it as an interrupt)
+- in ricon mode every typed key edits the filter (the row shows a caret); when the active tab drops out, the first match is picked
+- Esc clears the filter and stays in ricon mode (the key is consumed — an agent must not see it as an interrupt)
 - clicking the pane hands typing back to the shell
 - search row has focus when app is started so after app start user can type in search immediately
 - when tabs are filtered, tab-switching (Alt+PageUp/Down, Alt+1–9) considers only visible (filtered) tabs
