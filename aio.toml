@@ -4,7 +4,7 @@
 id = "ricon"       # its data's home: never change it
 name = "ricon"
 mode = "cli"
-version = "0.5"
+version = "0.6"
 
 [history]
 keep = "30d"       # every session change, kept this long

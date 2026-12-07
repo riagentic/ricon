@@ -4,7 +4,22 @@
 
 A fast terminal console with **vertical tabs** — built with [ratatui](https://ratatui.rs) + [portable-pty](https://crates.io/crates/portable-pty). Each tab holds one or more real shells; the sidebar shows folder, path, running process, git branch and live activity. ricon lives inside your existing terminal and aims to be the best console with vertical tabs.
 
-![ricon: a favorite tab running a dev server, and a tab with two shells — one building ricon itself](docs/screenshot.png)
+```
+┌───── ricon ─────┐┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+│ ⌕               │┃$ cargo build --release         ┃
+││▶1 ricon        │┃   Compiling ricon v0.6.0       ┃
+││  ~/code/ricon  │┃    Finished `release`          ┃
+││  └ cargo ⠹     │┃$ █                             ┃
+││ ▶…/ricon/src   │┃                                ┃
+││  └ vim         │┃                                ┃
+││──━━━━━━────────│┃                                ┃
+│                 │┃                                ┃
+│  2 ⭐web *      │┃                                ┃
+│   ~/code/web    │┃                                ┃
+│   └ vite        │┃                                ┃
+└─────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ 1/2 ▸ ~/code/ricon  ⎇ main  ✳ claude-opus-5 93k/1M  ⧉ copy ✓ v0.6.0
+```
 
 ## Features
 
@@ -45,7 +60,7 @@ cargo build --release
 ./target/release/ricon
 ```
 
-**Tests:** 184 (`cargo test`). CI runs them on Linux for every push to main and every PR, with `cargo fmt --check` and `cargo clippy -D warnings`. Linux only (see Platform below).
+**Tests:** 192 (`cargo test`). CI runs them on Linux for every push to main and every PR, with `cargo fmt --check` and `cargo clippy -D warnings`. Linux only (see Platform below).
 
 ## Usage
 
