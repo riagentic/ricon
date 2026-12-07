@@ -1824,8 +1824,8 @@ impl App {
         // bare Alt chord is ricon's.
         let ours = alt && !ctrl;
         match key.code {
-            // Alt+` flips between shell mode and ricon mode from anywhere.
-            KeyCode::Char('`') if ours => {
+            // Alt+m (m = mode) flips between shell mode and ricon mode from anywhere.
+            KeyCode::Char('m' | 'M') if ours => {
                 self.focus = if self.focus == Focus::Shell { Focus::Tabs } else { Focus::Shell };
             }
             // Alt+c toggles copy mode from the keyboard (the footer button does
@@ -2885,7 +2885,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+↑ / Alt+↓", "previous / next shell"),
     ("Alt+PgUp / PgDn", "previous / next tab"),
     ("Alt+1 … Alt+9", "tab by number"),
-    ("Alt+`", "ricon mode on / off"),
+    ("Alt+m", "ricon mode on / off"),
     ("↑ / ↓ (ricon mode)", "pick a tab, Enter: go"),
     ("+ / - (ricon mode)", "expand / collapse tabs"),
     ("Esc (ricon mode)", "clear search / back"),

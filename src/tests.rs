@@ -4455,8 +4455,8 @@ fn ricon_mode_picks_tabs_and_esc_belongs_to_the_shell_outside_it() {
     app.focus = Focus::Shell;
     app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)).expect("esc");
     assert_eq!(app.focus, Focus::Shell, "Esc in shell mode is the shell's");
-    app.on_key(key(KeyCode::Char('`'), KeyModifiers::ALT)).expect("alt+`");
-    assert_eq!(app.focus, Focus::Tabs, "Alt+` enters ricon mode");
+    app.on_key(key(KeyCode::Char('m'), KeyModifiers::ALT)).expect("alt+m");
+    assert_eq!(app.focus, Focus::Tabs, "Alt+m enters ricon mode");
     app.on_key(key(KeyCode::Down, KeyModifiers::NONE)).expect("down");
     app.on_key(key(KeyCode::Down, KeyModifiers::NONE)).expect("down");
     assert_eq!(app.active, 2, "↓ picks the next tab");
@@ -4469,9 +4469,9 @@ fn ricon_mode_picks_tabs_and_esc_belongs_to_the_shell_outside_it() {
     );
     app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)).expect("esc");
     assert_eq!(app.focus, Focus::Shell, "Esc with no search goes back to the shell");
-    app.on_key(key(KeyCode::Char('`'), KeyModifiers::ALT)).expect("alt+`");
-    app.on_key(key(KeyCode::Char('`'), KeyModifiers::ALT)).expect("alt+`");
-    assert_eq!(app.focus, Focus::Shell, "Alt+` toggles back");
+    app.on_key(key(KeyCode::Char('m'), KeyModifiers::ALT)).expect("alt+m");
+    app.on_key(key(KeyCode::Char('m'), KeyModifiers::ALT)).expect("alt+m");
+    assert_eq!(app.focus, Focus::Shell, "Alt+m toggles back");
 }
 
 #[test]

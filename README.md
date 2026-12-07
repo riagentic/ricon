@@ -11,7 +11,7 @@ A fast terminal console with **vertical tabs** — built with [ratatui](https://
 - 🗂️ **Vertical tabs** — entries show folder, full path, running process + activity spinner.
 - 🐚 **Subshells** — `Alt+s` adds extra shells to a tab; they move with it and add their own path/process rows.
 - ⭐ **Favorites** — `Alt+Shift+f` pins a tab into the favorites block at the top of the sidebar.
-- 🧭 **Two modes** — shell mode (every key, `Esc` included, goes to the shell or app) and ricon mode (`Alt+\``, or click a tab): `↑`/`↓` pick a tab, `Enter` goes to it, `-` collapses the tabs to one row each, `+` expands them, `Esc` resets the search (or, with none, goes back to the shell).
+- 🧭 **Two modes** — shell mode (every key, `Esc` included, goes to the shell or app) and ricon mode (`Alt+m`, or click a tab): `↑`/`↓` pick a tab, `Enter` goes to it, `-` collapses the tabs to one row each, `+` expands them, `Esc` resets the search (or, with none, goes back to the shell).
 - 🔎 **Search** — a search row above the tabs (focused at start, or `Ctrl+f`) filters tabs by path as you type; `Enter` keeps the filter so you can pick a match with `↑`/`↓`, `Esc` clears it and every tab shows again.
 - ⏵ **Replay** — a red `replay` button beside each process re-runs the shell's last command on click or `Alt+r`.
 - 📋 **Select, copy & paste** — drag to select a block (rectangle) of text in the terminal pane — only the columns you drag over, not whole rows (pane content only, never the sidebar); releasing copies it to the system clipboard *and* the primary selection. Double-click takes the word under the cursor (a whole path or URL, not one segment), triple-click the whole line, `Alt+a` the whole visible screen. A selection covers text, not screen cells: wheel while dragging to stretch it over as many screens as you like. Middle-click pastes the primary selection, as in any terminal. The copy goes out both as OSC 52 (ssh/tmux/kitty/wezterm) and to the local X11/Wayland clipboard, so it also lands under gnome-terminal & friends, which ignore OSC 52. `Ctrl+c` and `Esc` are never taken from the shell (except `Esc` in ricon mode).
@@ -63,7 +63,7 @@ ricon ~/code     # base path = given directory; the first shell starts here
 | `Alt+Up` / `Alt+Down` | Previous / next shell within the tab |
 | `Alt+w` | Close active shell (its tab closes with the last shell) |
 | `Alt+Shift+f` | Toggle favorite (⭐, pinned to the top) |
-| ``Alt+` `` | Switch shell mode ↔ ricon mode |
+| `Alt+m` | Switch shell mode ↔ ricon mode |
 | `↑` / `↓` · `Enter` (ricon mode) | Pick a tab · go to its shell |
 | `+` / `-` (ricon mode) | Expand / collapse the tab list |
 | `Esc` (ricon mode) | Reset the search (all tabs visible); with none, back to the shell |
