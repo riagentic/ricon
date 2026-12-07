@@ -13,7 +13,8 @@ pub struct ShellState {
 }
 
 /// One saved tab: its shells (parent first), which shell was active, whether
-/// it was the active tab, a favorite, and its auto feature.
+/// it was the active tab, a favorite, its auto feature, and whether it shows
+/// its name row only (collapsed).
 #[aio::data]
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabState {
@@ -22,16 +23,32 @@ pub struct TabState {
     pub active: bool,
     pub favorite: bool,
     pub auto: bool,
+    /// New in session v2: a v1 tab reads as expanded.
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
-#[aio::cell(persist, id = "session")]
+/// Version 2: `collapsed` moved from the whole list onto each tab.
+#[aio::cell(persist, id = "session", version = 2, migrate = up)]
 pub struct Session {
     pub tabs: Vec<TabState>,
     /// Copy mode (kata ui.md): on until switched off.
     #[default(true)]
     pub copy_mode: bool,
-    /// The tab list shows name rows only (`-`), not their shells (`+`).
-    pub collapsed: bool,
+}
+
+/// State saved by an older version, as this one: v1 kept one `collapsed` for
+/// the whole list, so every tab takes it.
+pub fn up(mut old: aio::serde_json::Value, from: u32) -> Result<Session, String> {
+    if from < 2
+        && let Some(state) = old.as_object_mut()
+        && let Some(collapsed) = state.remove("collapsed")
+    {
+        for tab in state.get_mut("tabs").and_then(|t| t.as_array_mut()).into_iter().flatten() {
+            tab["collapsed"] = collapsed.clone();
+        }
+    }
+    aio::serde_json::from_value(old).map_err(|e| e.to_string())
 }
 
 #[aio::methods]
@@ -43,9 +60,5 @@ impl Session {
 
     pub fn set_copy_mode(&mut self, on: bool) {
         self.copy_mode = on;
-    }
-
-    pub fn set_collapsed(&mut self, on: bool) {
-        self.collapsed = on;
     }
 }

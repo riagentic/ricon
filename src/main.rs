@@ -1207,13 +1207,16 @@ struct Tab {
     /// Auto feature (kata ai.md): nudge this tab's idle AI agent to keep
     /// working. Toggled by the tab's `auto` button, off by default, persisted.
     auto: bool,
+    /// Its name row alone stands for it in the list (`-`); `+` shows its
+    /// shells again. Persisted.
+    collapsed: bool,
 }
 
 impl Tab {
     /// A new tab: one parent shell in `cwd`, replaying `pending_cmd` if any.
     fn spawn(rows: u16, cols: u16, cwd: &Path, pending_cmd: Option<String>) -> Result<Self, Box<dyn Error>> {
         let parent = Shell::spawn(rows, cols, cwd, pending_cmd)?;
-        Ok(Self { shells: vec![parent], active: 0, favorite: false, auto: false })
+        Ok(Self { shells: vec![parent], active: 0, favorite: false, auto: false, collapsed: false })
     }
 
     /// Auto feature (kata ai.md): with this tab's button on, every agent in it
@@ -1400,8 +1403,6 @@ struct App {
     /// Where keys go: the shell (shell mode) or the tab list and its filter
     /// (ricon mode). See `Focus`.
     focus: Focus,
-    /// Sidebar shows each tab's name row only (`-`), not its shells (`+`).
-    collapsed: bool,
     /// Tab indices passing the search filter, in order — the sidebar renders,
     /// scrolls and hit-tests exactly this list (`list_offset` indexes into
     /// it). Refreshed every loop turn and on every filter edit.
@@ -1503,7 +1504,6 @@ impl App {
             branch_sampled: Instant::now(),
             search: String::new(),
             focus: Focus::Tabs,
-            collapsed: false,
             shown: Vec::new(),
             proc_cursor: 0,
             reaped: Instant::now(),
@@ -1539,7 +1539,6 @@ impl App {
         import_legacy_session(&app.session);
         let session = app.session.state();
         app.copy_mode = session.copy_mode;
-        app.collapsed = session.collapsed;
         let restored: Vec<TabState> = session
             .tabs
             .clone()
@@ -1938,9 +1937,22 @@ impl App {
         }
     }
 
-    /// Expand (`false`) or collapse (`true`) the tab list, persisted at once.
+    /// `-` (`true`) folds every tab but the active one, then — the others
+    /// already folded — the active one too. `+` (`false`) unfolds the active
+    /// tab, then — it already is — every tab. Persisted at once.
     fn set_collapsed(&mut self, collapsed: bool) {
-        self.collapsed = collapsed;
+        let active = self.active;
+        let first_step = if collapsed {
+            self.tabs.iter().enumerate().any(|(i, t)| i != active && !t.collapsed)
+        } else {
+            self.tabs.get(active).is_some_and(|t| t.collapsed)
+        };
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            // `-` spares the active tab and `+` takes only it, on the first step.
+            if !first_step || (i == active) != collapsed {
+                tab.collapsed = collapsed;
+            }
+        }
         self.persist_now();
     }
 
@@ -2025,7 +2037,7 @@ impl App {
 
     /// Sidebar rows tab `i` takes: its name row alone when collapsed.
     fn tab_rows(&self, i: usize) -> usize {
-        if self.collapsed { 1 } else { self.tabs[i].rows() as usize }
+        if self.tabs[i].collapsed { 1 } else { self.tabs[i].rows() as usize }
     }
 
     /// Tab index under sidebar row `row`: walk shown-tab heights from the
@@ -2051,7 +2063,7 @@ impl App {
         let mut r = (row as usize).checked_sub(2)?;
         for (&i, h) in self.drawn_tabs() {
             let tab = &self.tabs[i];
-            if r < h && self.collapsed {
+            if r < h && tab.collapsed {
                 return Some((i, tab.active, false)); // the name row stands for the tab
             }
             if r < h {
@@ -2562,6 +2574,7 @@ impl App {
         tab.active = state.active_shell.min(tab.shells.len() - 1);
         tab.favorite = state.favorite;
         tab.auto = state.auto;
+        tab.collapsed = state.collapsed;
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         Ok(())
@@ -2599,19 +2612,16 @@ impl App {
                 active: i == self.active,
                 favorite: t.favorite,
                 auto: t.auto,
+                collapsed: t.collapsed,
             })
             .collect();
         // Only a change is an event: the loop asks every second.
-        let (same_tabs, copy_mode, collapsed) =
-            self.session.read(|s| (s.tabs == tabs, s.copy_mode, s.collapsed));
+        let (same_tabs, copy_mode) = self.session.read(|s| (s.tabs == tabs, s.copy_mode));
         if !same_tabs {
             let _ = self.session.keep_tabs(tabs);
         }
         if copy_mode != self.copy_mode {
             let _ = self.session.set_copy_mode(self.copy_mode);
-        }
-        if collapsed != self.collapsed {
-            let _ = self.session.set_collapsed(self.collapsed);
         }
     }
 
@@ -2863,9 +2873,8 @@ fn draw(frame: &mut Frame, app: &mut App) {
     app.sidebar_rows = sidebar.height;
     app.list_offset = app.list_offset.min(app.max_offset());
     let visible = app.visible_tabs();
-    let items = app.shown[visible]
-        .iter()
-        .map(|&i| tab_item(i, &app.tabs[i], i == app.active, app.list_width(), app.collapsed));
+    let items =
+        app.shown[visible].iter().map(|&i| tab_item(i, &app.tabs[i], i == app.active, app.list_width()));
     frame.render_widget(List::new(items), list_area);
 
     app.sync_selection();
@@ -2970,7 +2979,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+m", "ricon mode on / off"),
     ("type (ricon mode)", "filter the tabs"),
     ("↑ / ↓ (ricon mode)", "pick a tab, Enter/Tab: go"),
-    ("+ / - (ricon mode)", "expand / collapse tabs"),
+    ("+ / - (ricon mode)", "expand active / fold others, 2×: all"),
     ("Esc (ricon mode)", "clear the filter"),
     ("Ctrl+f", "ricon mode: search tabs"),
     ("Alt+Shift+f", "favorite (pinned on top)"),
@@ -3741,7 +3750,7 @@ fn git_branch(dir: &Path) -> Option<String> {
 /// `│` as their first character (the last row included). Only the active tab is
 /// painted — the pastel `ACTIVE_BG` under dark text; every other tab draws on
 /// the terminal's own colors (kata app.md).
-fn tab_item(index: usize, tab: &Tab, is_active: bool, width: u16, collapsed: bool) -> ListItem<'static> {
+fn tab_item(index: usize, tab: &Tab, is_active: bool, width: u16) -> ListItem<'static> {
     let style = if is_active { Style::new().bg(ACTIVE_BG).fg(ACTIVE_FG) } else { Style::new() };
     // The spinner is white (kata app.md) — except on the pastel, where white
     // would vanish: there it takes the tab's dark text color.
@@ -3815,7 +3824,7 @@ fn tab_item(index: usize, tab: &Tab, is_active: bool, width: u16, collapsed: boo
         first.push(Span::styled(AUTO_BUTTON, Style::new().bg(bg).fg(fg)));
     }
     // Collapsed (`-`): the name row alone stands for the tab.
-    if collapsed {
+    if tab.collapsed {
         return ListItem::new(Line::from(first)).style(style);
     }
     // Parent rows: name, path, process (+ spinner). The blank separator is
@@ -4054,7 +4063,7 @@ fn abbreviate_home(path: &str) -> String {
 /// `#copy off` records copy mode switched off (on is the default and is not
 /// written).
 const COPY_OFF_LINE: &str = "#copy off";
-/// `#collapsed`: the tab list shows name rows only (expanded is the default).
+/// `#collapsed`: every tab shows its name row only (expanded is the default).
 const COLLAPSED_LINE: &str = "#collapsed";
 
 fn session_path() -> Option<PathBuf> {
@@ -4091,8 +4100,7 @@ fn import_legacy_session(door: &impl Door<Session>) {
         return;
     }
     let old = parse_legacy_session(&std::fs::read_to_string(&path).unwrap_or_default());
-    let kept = door.keep_tabs(old.tabs).and_then(|()| door.set_copy_mode(old.copy_mode));
-    if kept.and_then(|()| door.set_collapsed(old.collapsed)).is_ok() {
+    if door.keep_tabs(old.tabs).and_then(|()| door.set_copy_mode(old.copy_mode)).is_ok() {
         let _ = std::fs::rename(&path, path.with_file_name("session.imported"));
     }
 }
@@ -4141,10 +4149,11 @@ fn parse_legacy_session(text: &str) -> Session {
                 active: active_tab,
                 favorite,
                 auto,
+                collapsed,
             }),
         }
     }
-    Session { tabs, copy_mode, collapsed }
+    Session { tabs, copy_mode }
 }
 
 /// Create `dir` and any missing parents as owner-only (0700), whatever the

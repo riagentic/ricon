@@ -146,7 +146,6 @@ fn test_app(shell_counts: &[usize]) -> App {
         branch_sampled: Instant::now(),
         search: String::new(),
         focus: Focus::Tabs,
-        collapsed: false,
         shown: Vec::new(),
         proc_cursor: 0,
         reaped: Instant::now(),
@@ -623,6 +622,7 @@ fn sample_states() -> Vec<TabState> {
             active: false,
             favorite: true,
             auto: false,
+            collapsed: false,
         },
         TabState {
             shells: vec![ShellState { cwd: "/tmp/c".into(), cmd: None }],
@@ -630,6 +630,7 @@ fn sample_states() -> Vec<TabState> {
             active: true,
             favorite: false,
             auto: true,
+            collapsed: false,
         },
     ]
 }
@@ -637,23 +638,22 @@ fn sample_states() -> Vec<TabState> {
 #[test]
 fn session_cell_keeps_everything_across_a_restart() {
     // Kata app.md: tabs, folders, commands, favorites, auto, active tab and
-    // shell, copy mode and the collapsed list all come back from the store.
+    // shell, copy mode and each tab's collapsed list all come back from the store.
     // A command keeps its newlines and tabs: the cell is no line format.
     let dir = tempfile::tempdir().expect("tempdir");
     let store = dir.path().join("state.db");
     let mut tabs = sample_states();
+    tabs[1].collapsed = true;
     tabs[0].shells[0].cmd = Some("for f in *; do\n\techo \"$f\"\ndone".into());
     {
         let door = aio::Source::<Session>::open(&store).expect("open");
         door.keep_tabs(tabs.clone()).expect("keep");
         door.set_copy_mode(false).expect("copy");
-        door.set_collapsed(true).expect("collapse");
     }
     let door = aio::Source::<Session>::open(&store).expect("reopen");
     door.read(|s| {
         assert_eq!(s.tabs, tabs);
         assert!(!s.copy_mode);
-        assert!(s.collapsed);
     });
 }
 
@@ -663,7 +663,6 @@ fn a_fresh_session_has_copy_mode_on_and_no_tabs() {
     door.read(|s| {
         assert!(s.tabs.is_empty());
         assert!(s.copy_mode, "copy mode is on for a fresh install");
-        assert!(!s.collapsed, "the tab list starts expanded");
     });
 }
 
@@ -683,7 +682,7 @@ fn shells_are_marked_as_running_inside_ricon() {
 #[test]
 fn legacy_session_markers_parse_in_any_order() {
     let old = parse_legacy_session("#copy off\n#collapsed\n>!*@/tmp/x\tmake -j\n+/tmp/y\n");
-    assert!(!old.copy_mode && old.collapsed, "the setting lines");
+    assert!(!old.copy_mode && old.tabs.iter().all(|t| t.collapsed), "the setting lines");
     assert_eq!(old.tabs.len(), 1);
     let tab = &old.tabs[0];
     assert!(tab.active && tab.favorite);
@@ -799,6 +798,7 @@ fn restore_tab_rebuilds_shells_and_flags() {
         active: true,
         favorite: true,
         auto: false,
+        collapsed: true,
     };
     app.restore_tab(&state).expect("restore");
     let tab = app.tabs.last().expect("restored tab");
@@ -806,6 +806,7 @@ fn restore_tab_rebuilds_shells_and_flags() {
     assert_eq!(tab.active, 1);
     assert!(tab.favorite);
     assert!(!tab.auto, "the persisted auto choice is restored");
+    assert!(tab.collapsed, "so is its collapsed list");
     assert_eq!(app.active, app.tabs.len() - 1);
 }
 
@@ -1118,6 +1119,22 @@ fn a_release_on_the_panes_frame_still_reaches_the_app() {
         "the release reached the app at the grid's top row: {:?}",
         screen_contents(app.tabs[0].active_shell())
     );
+}
+
+#[test]
+fn a_v1_session_moves_its_collapsed_list_onto_every_tab() {
+    let tab = |cwd: &str| {
+        aio::serde_json::json!({
+            "shells": [{ "cwd": cwd, "cmd": null }],
+            "active_shell": 0, "active": false, "favorite": false, "auto": false
+        })
+    };
+    let v1 = |collapsed: bool| aio::serde_json::json!({ "tabs": [tab("/tmp/a"), tab("/tmp/b")], "copy_mode": false, "collapsed": collapsed });
+    let s = session::up(v1(true), 1).expect("migrate");
+    assert!(s.tabs.iter().all(|t| t.collapsed), "a collapsed list collapses every tab");
+    assert!(!s.copy_mode, "the rest carries over");
+    let s = session::up(v1(false), 1).expect("migrate");
+    assert!(s.tabs.iter().all(|t| !t.collapsed));
 }
 
 #[test]
@@ -3194,7 +3211,7 @@ fn auto_nudges_an_idle_agent_once_per_silence() {
     shell.nudge_if_idle();
     assert!(shell.nudge.is_none(), "a quick answer clears the mark once it has been seen");
     // Switching auto off abandons a nudge under way, mark included.
-    let mut tab = Tab { shells: vec![shell], active: 0, favorite: false, auto: false };
+    let mut tab = Tab { shells: vec![shell], active: 0, favorite: false, auto: false, collapsed: false };
     tab.shells[0].nudge = Some(Nudge::Compacting(Instant::now()));
     tab.nudge_idle_agents();
     assert!(tab.shells[0].nudge.is_none(), "auto off: no half-done nudge survives");
@@ -3486,7 +3503,7 @@ fn search_starts_focused_and_filters_tabs() {
     // A dash inside a filter is typed (paths carry dashes), not a collapse.
     app.on_key(key(KeyCode::Char('-'), KeyModifiers::NONE)).expect("dash");
     assert_eq!(app.search, "bet-", "typed into the filter");
-    assert!(!app.collapsed, "the list stays expanded");
+    assert!(app.tabs.iter().all(|t| !t.collapsed), "the list stays expanded");
     // Enter goes to the picked tab's shell.
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE)).expect("enter");
     assert_eq!(app.focus, Focus::Shell);
@@ -4599,12 +4616,15 @@ fn ricon_mode_search_then_esc_shows_every_tab() {
 }
 
 #[test]
-fn minus_collapses_to_name_rows_and_plus_expands() {
+fn minus_folds_the_others_then_all_and_plus_unfolds_the_active_then_all() {
     let mut app = test_app(&[2, 1]);
     app.focus = Focus::Tabs;
+    let collapsed = |app: &App| app.tabs.iter().map(|t| t.collapsed).collect::<Vec<_>>();
     let expanded = app.content_rows();
     app.on_key(key(KeyCode::Char('-'), KeyModifiers::NONE)).expect("-");
-    assert!(app.collapsed);
+    assert_eq!(collapsed(&app), [false, true], "the first - folds every tab but the active one");
+    app.on_key(key(KeyCode::Char('-'), KeyModifiers::NONE)).expect("-");
+    assert_eq!(collapsed(&app), [true, true], "a second - collapses every tab");
     assert_eq!(app.content_rows(), 2, "one row per tab");
     assert_eq!(app.tab_at_row(3), Some(1), "rows hit the right tab");
     assert_eq!(app.shell_at_row(2), Some((0, app.tabs[0].active)), "and keep its shell");
@@ -4612,6 +4632,12 @@ fn minus_collapses_to_name_rows_and_plus_expands() {
     assert!(row_text(&buf, 3, W).contains('2'), "the second tab's name sits on row 3");
     assert!(!row_text(&buf, 4, W).contains('└'), "no shell rows below it");
     app.on_key(key(KeyCode::Char('+'), KeyModifiers::SHIFT)).expect("+");
-    assert!(!app.collapsed);
+    assert_eq!(collapsed(&app), [false, true], "the first + unfolds the active tab only");
+    app.on_key(key(KeyCode::Char('+'), KeyModifiers::SHIFT)).expect("+");
+    assert_eq!(collapsed(&app), [false, false], "a second + expands every tab");
     assert_eq!(app.content_rows(), expanded);
+    // The others already folded: `-` folds the active one too.
+    app.tabs[1].collapsed = true;
+    app.on_key(key(KeyCode::Char('-'), KeyModifiers::NONE)).expect("-");
+    assert_eq!(collapsed(&app), [true, true]);
 }
