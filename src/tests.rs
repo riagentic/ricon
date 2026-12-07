@@ -1816,7 +1816,7 @@ fn closing_a_tab_refreshes_shown_so_tab_switching_cannot_panic() {
 #[test]
 fn tab_at_row_walks_variable_heights() {
     let mut app = test_app(&[1, 2]); // heights 4 and 6
-    assert_eq!(app.tab_at_row(0), None, "title row");
+    assert_eq!(app.tab_at_row(0), None, "top frame line");
     assert_eq!(app.tab_at_row(1), None, "search row");
     assert_eq!(app.tab_at_row(2), Some(0));
     assert_eq!(app.tab_at_row(5), Some(0), "separator belongs to its tab");
@@ -1893,7 +1893,7 @@ fn render_active_tab_shows_gutter_marker_and_number() {
     // 1; active tab lines carry `│` as the first character.
     let mut app = test_app(&[1, 1]);
     let buf = render(&mut app, W, H);
-    assert!(row_text(&buf, 0, W).contains(" ricon "), "sidebar title");
+    assert!(!row_text(&buf, 0, W).contains("ricon"), "no sidebar title");
     assert!(row_text(&buf, 1, W).contains('⌕'), "search row sits before all tabs");
     let first = panel_text(&buf, 2, W);
     assert!(first.starts_with("│▶1"), "active tab row: {first:?}");
@@ -3086,7 +3086,7 @@ fn auto_button_shows_its_state_in_its_background() {
     for auto in [true, false] {
         app.tabs[0].auto = auto;
         let buf = render(&mut app, W, H);
-        // Tab rows start under the " ricon " title and the search row.
+        // Tab rows start under the top frame line and the search row.
         let row = row_text(&buf, 2, app.sidebar_width);
         assert!(row.contains(AUTO_BUTTON.trim_end()), "drawn on the tab's first line: {row:?}");
         let want = if auto { AUTO_ON_BG } else { AUTO_OFF_BG };

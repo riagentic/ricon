@@ -2023,8 +2023,8 @@ impl App {
         Ok(())
     }
 
-    /// Sidebar rows available for tabs (row 0 is the frame's top with the
-    /// " ricon " title, row 1 the search row, the last row the frame's bottom).
+    /// Sidebar rows available for tabs (row 0 is the frame's top,
+    /// row 1 the search row, the last row the frame's bottom).
     fn viewport_rows(&self) -> usize {
         self.sidebar_rows.saturating_sub(3) as usize
     }
@@ -2055,7 +2055,7 @@ impl App {
     }
 
     /// Tab index under sidebar row `row`: walk shown-tab heights from the
-    /// current scroll offset. `None` for the title row (0), the search row (1)
+    /// current scroll offset. `None` for the top frame line (0), the search row (1)
     /// or rows past the last shown tab.
     fn tab_at_row(&self, row: u16) -> Option<usize> {
         self.hit(row).map(|(tab, _, _)| tab)
@@ -2842,7 +2842,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
     let [sidebar, pane] =
         Layout::horizontal([Constraint::Length(app.sidebar_width), Constraint::Min(1)]).areas(body);
 
-    // Sidebar: the " ricon " title row, then the search row, then the tabs.
+    // Sidebar: the top frame line, then the search row, then the tabs.
     // Both parts always wear a frame, so switching modes never resizes the
     // shells; the one keys go to is thick and pastel, the other thin and dim.
     // In ricon mode the pane also hides its cursor (see below).
@@ -2855,12 +2855,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
             block.border_style(Style::new().fg(Color::DarkGray))
         }
     };
-    let title = if ricon_mode {
-        Line::from(" ricon · tabs ").bold().style(Style::new().bg(ACTIVE_BG).fg(ACTIVE_FG))
-    } else {
-        Line::from(" ricon ").bold()
-    };
-    let block = frame_of(ricon_mode).title(title.centered());
+    let block = frame_of(ricon_mode);
     let inner = block.inner(sidebar);
     frame.render_widget(block, sidebar);
     let pane_frame = frame_of(!ricon_mode);

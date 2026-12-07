@@ -5,7 +5,7 @@
 A fast terminal console with **vertical tabs** — built with [ratatui](https://ratatui.rs) + [portable-pty](https://crates.io/crates/portable-pty). Each tab holds one or more real shells; the sidebar shows folder, path, running process, git branch and live activity. ricon lives inside your existing terminal and aims to be the best console with vertical tabs.
 
 ```
-┌───── ricon ─────┐┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┌─────────────────┐┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 │ ⌕               │┃$ cargo build --release         ┃
 ││▶1 ricon        │┃   Compiling ricon v0.6.0       ┃
 ││  ~/code/ricon  │┃    Finished `release`          ┃
