@@ -180,6 +180,11 @@ fn row_text(buf: &Buffer, y: u16, width: u16) -> String {
     (0..width).map(|x| cell(buf, x, y).symbol()).collect()
 }
 
+/// Row `y` of the sidebar's content, from just inside its left frame column.
+fn panel_text(buf: &Buffer, y: u16, width: u16) -> String {
+    (1..width).map(|x| cell(buf, x, y).symbol()).collect()
+}
+
 fn cell(buf: &Buffer, x: u16, y: u16) -> &ratatui::buffer::Cell {
     buf.cell((x, y)).expect("cell in bounds")
 }
@@ -904,7 +909,8 @@ fn pane_drag_selects_text_reverses_it_and_copies() {
     assert!(col > 1, "token clear of the resize handle, at col {col}");
     let sw = app.sidebar_width;
     let end = col + tok.len() as u16 - 1;
-    let ev = |kind, c: u16| MouseEvent { kind, column: sw + c, row, modifiers: KeyModifiers::NONE };
+    let ev =
+        |kind, c: u16| MouseEvent { kind, column: sw + 1 + c, row: row + 1, modifiers: KeyModifiers::NONE };
     app.on_mouse(ev(MouseEventKind::Down(MouseButton::Left), col)).expect("press");
     app.on_mouse(ev(MouseEventKind::Drag(MouseButton::Left), end)).expect("drag");
     app.on_mouse(ev(MouseEventKind::Up(MouseButton::Left), end)).expect("release");
@@ -918,15 +924,19 @@ fn pane_drag_selects_text_reverses_it_and_copies() {
     // Rendered: exactly the token's cells carry the selection colors, nothing
     // past it. The highlight is painted, not reversed — reversing cancels out
     // over text that is already inverse.
-    let buf = render(&mut app, sw + 80, 25);
+    let buf = render(&mut app, sw + 82, 27);
     for c in 0..tok.len() as u16 {
-        let cell = cell(&buf, sw + col + c, row);
+        let cell = cell(&buf, sw + 1 + col + c, row + 1);
         assert_eq!(cell.bg, SELECT_BG, "cell {c} highlighted");
         assert_eq!(cell.fg, SELECT_FG, "cell {c} legible on the highlight");
     }
-    assert_ne!(cell(&buf, sw + col + tok.len() as u16, row).bg, SELECT_BG, "cell past the token untouched");
+    assert_ne!(
+        cell(&buf, sw + 1 + col + tok.len() as u16, row + 1).bg,
+        SELECT_BG,
+        "cell past the token untouched"
+    );
     // The footer flashes a transient "✓ copied" confirmation right after a copy.
-    assert!(row_text(&buf, 24, sw + 80).contains("copied"), "footer hint: {:?}", row_text(&buf, 24, sw + 80));
+    assert!(row_text(&buf, 26, sw + 82).contains("copied"), "footer hint: {:?}", row_text(&buf, 26, sw + 82));
 
     // A plain click (press+release, no movement) deselects and copies nothing.
     app.copied_at = None;
@@ -961,7 +971,8 @@ fn ctrl_c_is_never_shadowed_and_takes_the_highlight_down() {
             .expect("token on screen")
     };
     let sw = app.sidebar_width;
-    let ev = |kind, c: u16| MouseEvent { kind, column: sw + c, row, modifiers: KeyModifiers::NONE };
+    let ev =
+        |kind, c: u16| MouseEvent { kind, column: sw + 1 + c, row: row + 1, modifiers: KeyModifiers::NONE };
     app.on_mouse(ev(MouseEventKind::Down(MouseButton::Left), col)).expect("press");
     let end = col + tok.len() as u16 - 1;
     app.on_mouse(ev(MouseEventKind::Drag(MouseButton::Left), end)).expect("drag");
@@ -1026,7 +1037,7 @@ fn footer_button_shows_and_toggles_copy_mode_and_persists_it() {
         let ev = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column,
-            row: app.pty_rows,
+            row: app.pty_rows + 2,
             modifiers: KeyModifiers::NONE,
         };
         app.on_mouse(ev).expect("footer click");
@@ -1061,6 +1072,37 @@ fn footer_button_shows_and_toggles_copy_mode_and_persists_it() {
     let label: String = footer.chars().skip(from as usize).take((to - from) as usize).collect();
     assert!(footer.contains("copied"), "hint shows: {footer:?}");
     assert_eq!(label, COPY_ON_BUTTON, "hint does not cover the button: {footer:?}");
+}
+
+#[test]
+fn a_release_on_the_panes_frame_still_reaches_the_app() {
+    // An app that saw the press must see the release, even when the pointer
+    // left the grid for the pane's frame line: it is clamped, not dropped.
+    let mut app = test_app(&[1]);
+    app.copy_mode = false; // the press goes to the app
+    {
+        let shell = app.tabs[0].active_shell_mut();
+        assert!(wait_for(|| shell.activity.load(Ordering::Relaxed) > 0, Duration::from_secs(10)), "prompt");
+        type_and_enter(shell, "printf '\\033[?1000h'; cat -v");
+    }
+    assert!(
+        wait_for(
+            || app.tabs[0].active_shell().modes().mouse_mode != MouseProtocolMode::None,
+            Duration::from_secs(10)
+        ),
+        "the app grabbed the mouse"
+    );
+    let at = |kind, column, row| MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+    let sw = app.sidebar_width;
+    app.on_mouse(at(MouseEventKind::Down(MouseButton::Left), sw + 5, 5)).expect("press in the grid");
+    app.on_mouse(at(MouseEventKind::Up(MouseButton::Left), sw + 5, 0)).expect("release on the top frame");
+    app.tabs[0].active_shell().send(b"\r");
+    // X10 encoding as `cat -v` echoes it: `#` is a release, at grid row 0.
+    assert!(
+        wait_for(|| screen_contents(app.tabs[0].active_shell()).contains("^[[M#%!"), Duration::from_secs(10)),
+        "the release reached the app at the grid's top row: {:?}",
+        screen_contents(app.tabs[0].active_shell())
+    );
 }
 
 #[test]
@@ -1099,7 +1141,7 @@ fn bypass_drag_copies_over_a_mouse_grabbing_app() {
             .expect("token on screen")
     };
     let sw = app.sidebar_width;
-    let at = |kind, c: u16, r: u16, m| MouseEvent { kind, column: sw + c, row: r, modifiers: m };
+    let at = |kind, c: u16, r: u16, m| MouseEvent { kind, column: sw + 1 + c, row: r + 1, modifiers: m };
 
     // A plain press is forwarded to the app, so no local selection starts.
     let (row, col) = find_tok(&app);
@@ -1168,8 +1210,12 @@ fn drag_makes_a_block_selection_and_copies_the_rectangle() {
     let (row, row2) = (rows[rows.len() - 2], rows[rows.len() - 1]);
     let col = contents.lines().nth(row as usize).unwrap().find(tok).unwrap() as u16;
     let sw = app.sidebar_width;
-    let ev =
-        |kind, c: u16, r: u16| MouseEvent { kind, column: sw + c, row: r, modifiers: KeyModifiers::NONE };
+    let ev = |kind, c: u16, r: u16| MouseEvent {
+        kind,
+        column: sw + 1 + c,
+        row: r + 1,
+        modifiers: KeyModifiers::NONE,
+    };
     // Drag from the token's start on the first line to its end on the second.
     let end = col + tok.len() as u16 - 1;
     app.on_mouse(ev(MouseEventKind::Down(MouseButton::Left), col, row)).expect("press");
@@ -1187,13 +1233,13 @@ fn drag_makes_a_block_selection_and_copies_the_rectangle() {
     assert!(app.copied_at.is_some(), "the release copies");
 
     // Rendered: exactly the rectangle's cells carry the selection colors.
-    let buf = render(&mut app, sw + 80, 25);
+    let buf = render(&mut app, sw + 82, 27);
     for r in row..=row2 {
         for c in col..=end {
-            assert_eq!(cell(&buf, sw + c, r).bg, SELECT_BG, "cell ({r},{c}) highlighted");
+            assert_eq!(cell(&buf, sw + 1 + c, r + 1).bg, SELECT_BG, "cell ({r},{c}) highlighted");
         }
         // The cell just past the block's right edge is untouched.
-        assert_ne!(cell(&buf, sw + end + 1, r).bg, SELECT_BG, "cell past the block untouched");
+        assert_ne!(cell(&buf, sw + 1 + end + 1, r + 1).bg, SELECT_BG, "cell past the block untouched");
     }
 }
 
@@ -1208,7 +1254,8 @@ fn a_finalized_selection_copies_its_snapshot_not_the_live_screen() {
     let (mut app, row, col) = app_with_token(tok);
     let sw = app.sidebar_width;
     let end = col + tok.len() as u16 - 1;
-    let ev = |kind, c: u16| MouseEvent { kind, column: sw + c, row, modifiers: KeyModifiers::NONE };
+    let ev =
+        |kind, c: u16| MouseEvent { kind, column: sw + 1 + c, row: row + 1, modifiers: KeyModifiers::NONE };
     app.on_mouse(ev(MouseEventKind::Down(MouseButton::Left), col)).expect("press");
     app.on_mouse(ev(MouseEventKind::Drag(MouseButton::Left), end)).expect("drag");
     app.on_mouse(ev(MouseEventKind::Up(MouseButton::Left), end)).expect("release");
@@ -1274,7 +1321,8 @@ fn copy_mode_selects_over_an_app_that_grabbed_the_mouse_by_default() {
     let before = screen_contents(app.tabs[0].active_shell());
     let sw = app.sidebar_width;
     let end = col + tok.len() as u16 - 1;
-    let ev = |kind, c: u16| MouseEvent { kind, column: sw + c, row, modifiers: KeyModifiers::NONE };
+    let ev =
+        |kind, c: u16| MouseEvent { kind, column: sw + 1 + c, row: row + 1, modifiers: KeyModifiers::NONE };
     app.on_mouse(ev(MouseEventKind::Down(MouseButton::Left), col)).expect("press");
     app.on_mouse(ev(MouseEventKind::Drag(MouseButton::Left), end)).expect("drag");
     app.on_mouse(ev(MouseEventKind::Up(MouseButton::Left), end)).expect("release");
@@ -1328,8 +1376,8 @@ fn double_click_takes_the_word_and_triple_click_the_line() {
     let press = |app: &mut App, c: u16| {
         let ev = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: sw + c,
-            row,
+            column: sw + 1 + c,
+            row: row + 1,
             modifiers: KeyModifiers::NONE,
         };
         app.on_mouse(ev).expect("press");
@@ -1386,8 +1434,8 @@ fn scrolling_carries_the_selection_with_the_text() {
     let sw = app.sidebar_width;
     let len = tok.len() as u16;
     let press = |kind, column, row| MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
-    app.on_mouse(press(MouseEventKind::Down(MouseButton::Left), sw + col, row)).expect("press");
-    app.on_mouse(press(MouseEventKind::Drag(MouseButton::Left), sw + col + len - 1, row)).expect("drag");
+    app.on_mouse(press(MouseEventKind::Down(MouseButton::Left), sw + 1 + col, row + 1)).expect("press");
+    app.on_mouse(press(MouseEventKind::Drag(MouseButton::Left), sw + col + len, row + 1)).expect("drag");
     let sel = app.selection.clone().expect("dragging");
     assert_eq!(app.selection_text(sel).as_deref(), Some(tok), "the token is selected");
     // Fill the scrollback so there is somewhere to scroll to.
@@ -1418,15 +1466,16 @@ fn scrolling_carries_the_selection_with_the_text() {
         .lines()
         .position(|line| line.contains(tok))
         .expect("token in view") as u16;
-    app.on_mouse(press(MouseEventKind::Down(MouseButton::Left), sw, row)).expect("press on the token's row");
+    app.on_mouse(press(MouseEventKind::Down(MouseButton::Left), sw + 1, row + 1))
+        .expect("press on the token's row");
     // Scroll back to the live screen mid-drag and release on its last line.
     for _ in 0..200 {
         app.on_mouse(wheel(MouseEventKind::ScrollDown)).expect("wheel down");
     }
     assert_eq!(app.tabs[0].active_shell().view(), 0, "back at the live screen");
     let last = app.pty_rows - 1;
-    app.on_mouse(press(MouseEventKind::Drag(MouseButton::Left), sw + app.pty_cols - 1, last)).expect("drag");
-    app.on_mouse(press(MouseEventKind::Up(MouseButton::Left), sw + app.pty_cols - 1, last)).expect("release");
+    app.on_mouse(press(MouseEventKind::Drag(MouseButton::Left), sw + app.pty_cols, last + 1)).expect("drag");
+    app.on_mouse(press(MouseEventKind::Up(MouseButton::Left), sw + app.pty_cols, last + 1)).expect("release");
     let text = app.selection.as_ref().and_then(|sel| sel.text.clone()).expect("copied");
     assert!(
         text.lines().next().is_some_and(|l| l.contains(tok)),
@@ -1765,7 +1814,7 @@ fn shell_at_row_resolves_subshells() {
 fn scrolling_clamps_and_reveals_active() {
     // Kata app.md: tab list is scrollable when it exceeds the available area.
     let mut app = test_app(&[1, 1, 1]); // 12 content rows
-    app.sidebar_rows = 10; // 8 viewport rows (title + search + 8)
+    app.sidebar_rows = 11; // 8 viewport rows (top + search + 8 + bottom)
     assert!(app.tabs_overflow());
     assert_eq!(app.max_offset(), 1);
     app.scroll_tabs(10);
@@ -1785,12 +1834,12 @@ fn scrolling_clamps_and_reveals_active() {
 fn fit_ptys_resizes_shells_and_reclamps_sidebar() {
     let mut app = test_app(&[1]);
     app.fit_ptys(Rect::new(0, 0, 120, 40));
-    assert_eq!((app.pty_rows, app.pty_cols), (39, 120 - SIDEBAR_WIDTH));
+    assert_eq!((app.pty_rows, app.pty_cols), (37, 120 - SIDEBAR_WIDTH - 2), "status bar and frame");
     let size = {
         let parser = app.tabs[0].active_shell().parser.lock().unwrap_or_else(PoisonError::into_inner);
         parser.screen().size()
     };
-    assert_eq!(size, (39, 120 - SIDEBAR_WIDTH));
+    assert_eq!(size, (37, 120 - SIDEBAR_WIDTH - 2));
     // A dragged-wide sidebar re-clamps when the terminal shrinks under it.
     app.sidebar_width = 100;
     app.fit_ptys(Rect::new(0, 0, 60, 40));
@@ -1814,18 +1863,18 @@ fn render_active_tab_shows_gutter_marker_and_number() {
     let buf = render(&mut app, W, H);
     assert!(row_text(&buf, 0, W).contains(" ricon "), "sidebar title");
     assert!(row_text(&buf, 1, W).contains('⌕'), "search row sits before all tabs");
-    let first = row_text(&buf, 2, W);
+    let first = panel_text(&buf, 2, W);
     assert!(first.starts_with("│▶1"), "active tab row: {first:?}");
     let folder = folder_name(&app.base);
     assert!(first.contains(&folder), "tab name is the folder name");
     // Rows 2–5 (all lines of the active tab, empty separator included) carry │.
     for y in 2..=5 {
-        assert_eq!(cell(&buf, 0, y).symbol(), "│", "gutter on row {y}");
+        assert_eq!(cell(&buf, 1, y).symbol(), "│", "gutter on row {y}");
     }
     // The inactive tab has neither gutter nor marker, but keeps its number.
-    let second = row_text(&buf, 6, W);
+    let second = panel_text(&buf, 6, W);
     assert!(second.starts_with("  2"), "inactive tab row: {second:?}");
-    assert_eq!(cell(&buf, 0, 9).symbol(), " ", "no gutter on inactive separator");
+    assert_eq!(cell(&buf, 1, 9).symbol(), " ", "no gutter on inactive separator");
 }
 
 #[test]
@@ -1872,12 +1921,12 @@ fn render_active_shell_marker_and_bold_in_multishell_tab() {
     let mut app = test_app(&[2]);
     app.tabs[0].active = 1;
     let buf = render(&mut app, W, H);
-    let sub_path = row_text(&buf, 5, W);
+    let sub_path = panel_text(&buf, 5, W);
     assert!(sub_path.starts_with("│  ▶"), "subshell marker: {sub_path:?}");
-    assert!(cell(&buf, 3, 5).style().add_modifier.contains(Modifier::BOLD), "active shell bold");
-    let parent_path = row_text(&buf, 3, W);
+    assert!(cell(&buf, 4, 5).style().add_modifier.contains(Modifier::BOLD), "active shell bold");
+    let parent_path = panel_text(&buf, 3, W);
     assert!(!parent_path.contains('▶'), "parent not marked: {parent_path:?}");
-    assert!(!cell(&buf, 3, 3).style().add_modifier.contains(Modifier::BOLD), "inactive shell not bold");
+    assert!(!cell(&buf, 4, 3).style().add_modifier.contains(Modifier::BOLD), "inactive shell not bold");
 }
 
 #[test]
@@ -1936,26 +1985,26 @@ fn render_activity_bar_sweeps_on_the_active_tabs_last_row() {
     // panel, with a lit segment sweeping along it while output streams.
     let mut app = test_app(&[1, 1]);
     let sw = app.sidebar_width;
-    // The row inside the panel — its border column excluded.
-    let last = |buf: &Buffer, y: u16| row_text(buf, y, sw - 1);
+    // The row inside the panel — its frame columns excluded.
+    let last = |buf: &Buffer, y: u16| panel_text(buf, y, sw - 1);
     app.tabs[0].shells[0].animating = false;
     let buf = render(&mut app, W, H);
     let quiet = last(&buf, 5);
     assert!(quiet.starts_with('│'), "the gutter stays: {quiet:?}");
     assert_eq!(
         quiet.chars().filter(|&c| c == '─').count(),
-        (sw - 2) as usize,
+        (sw - 3) as usize, // the panel's frame columns and the gutter excluded
         "the track spans the panel: {quiet:?}"
     );
     assert!(!quiet.contains('━'), "nothing lit while quiet: {quiet:?}");
-    assert_eq!(cell(&buf, 1, 5).fg, BAR_TRACK, "the track in its quiet color");
+    assert_eq!(cell(&buf, 2, 5).fg, BAR_TRACK, "the track in its quiet color");
     assert_eq!(last(&buf, 9).trim(), "", "an inactive tab's last row stays empty");
     app.tabs[0].shells[0].animating = true;
     let buf = render(&mut app, W, H);
     let busy = last(&buf, 5);
     let lit = busy.chars().filter(|&c| c == '━').count();
     assert!((1..=BAR_LEN).contains(&lit), "a segment is lit: {busy:?}");
-    let x = busy.chars().position(|c| c == '━').expect("lit cell") as u16;
+    let x = busy.chars().position(|c| c == '━').expect("lit cell") as u16 + 1;
     assert_eq!((cell(&buf, x, 5).fg, cell(&buf, x, 5).bg), (BAR_LIT, ACTIVE_BG), "lit on the pastel");
     assert!(cell(&buf, x, 5).modifier.contains(Modifier::BOLD));
 }
@@ -2023,8 +2072,10 @@ fn render_quit_dialog_centered_with_no_preselected() {
     assert!(question.is_some(), "question is on screen");
     let y = (0..H).find(|&y| row_text(&buf, y, W).contains("YES")).expect("buttons row");
     let row = row_text(&buf, y, W);
-    let yes_x = row.find("YES").expect("YES") as u16;
-    let no_x = row.find(" NO ").expect("NO") as u16 + 1;
+    // Columns, not bytes: the frames' box-drawing characters are multi-byte.
+    let col = |at: usize| row[..at].chars().count() as u16;
+    let yes_x = col(row.find("YES").expect("YES"));
+    let no_x = col(row.find(" NO ").expect("NO")) + 1;
     assert!(cell(&buf, no_x, y).modifier.contains(Modifier::REVERSED), "NO preselected: {row:?}");
     assert!(!cell(&buf, yes_x, y).modifier.contains(Modifier::REVERSED), "YES not selected: {row:?}");
 
@@ -2282,10 +2333,10 @@ fn mouse_drag_resizes_sidebar() {
     assert!(!app.dragging_sidebar);
 
     // The grab zone lives entirely inside the sidebar: the pane's own first
-    // column starts a text selection, it is not a resize handle.
+    // column (past its frame) starts a text selection, it is not a resize handle.
     let mut app = test_app(&[1]);
     app.term_width = 80;
-    let pane_start = app.sidebar_width;
+    let pane_start = app.sidebar_width + 1;
     app.on_mouse(event(MouseEventKind::Down(MouseButton::Left), pane_start)).expect("pane edge");
     assert!(!app.dragging_sidebar, "the pane's first column is not the resize handle");
     assert_eq!(app.selection.expect("selection").anchor.1, 0, "it selects from pane column 0");
@@ -2301,7 +2352,7 @@ fn mouse_drag_resizes_sidebar() {
 #[test]
 fn mouse_wheel_scrolls_tab_list_over_sidebar() {
     let mut app = test_app(&[1, 1, 1]);
-    app.sidebar_rows = 10; // overflowing viewport
+    app.sidebar_rows = 11; // overflowing viewport
     let wheel = |kind| MouseEvent { kind, column: 3, row: 5, modifiers: KeyModifiers::NONE };
     app.on_mouse(wheel(MouseEventKind::ScrollDown)).expect("wheel down");
     assert_eq!(app.list_offset, 1);
@@ -2338,14 +2389,14 @@ fn visible_tabs_covers_only_the_viewport() {
     // The render builds items only for tabs intersecting the viewport — with
     // many tabs, building every item every frame is what froze the UI.
     let mut app = test_app(&[1, 2, 1]); // heights 4, 6, 4
-    app.sidebar_rows = 10; // 8 viewport rows (title + search + 8)
+    app.sidebar_rows = 11; // 8 viewport rows (top + search + 8 + bottom)
     // Tab 1 only partly fits: the list widget skips a tab it cannot draw
     // whole, so it is not visible — and not clickable either.
     assert_eq!(app.visible_tabs(), 0..1, "tab 1 would end below the fold");
     assert_eq!(app.tab_at_row(2 + 5), None, "the blank rows under tab 0 hit nothing");
     app.list_offset = 1;
     assert_eq!(app.visible_tabs(), 1..2);
-    app.sidebar_rows = 12;
+    app.sidebar_rows = 13;
     assert_eq!(app.visible_tabs(), 1..3);
     app.sidebar_rows = 0; // degenerate sidebar renders nothing
     assert_eq!(app.visible_tabs(), 1..1);
@@ -2926,11 +2977,13 @@ fn auto_button_column_matches_its_hit_test_at_every_panel_width() {
     app.tabs[0].shells[0].cwd = Some("/tmp/alpha".into());
     for width in MIN_SIDEBAR_WIDTH..=40 {
         app.sidebar_width = width;
-        let span = auto_span(width);
-        assert!(span.end < width as usize, "width {width}: the span must stop short of the border column");
-        let Some(button) = auto_button(0, &app.tabs[0], width) else { continue };
+        let list = app.list_width();
+        let span = auto_span(list);
+        assert!(span.end < list as usize, "width {width}: the span must stop short of the border column");
+        let Some(button) = auto_button(0, &app.tabs[0], list) else { continue };
         let buf = render(&mut app, W, H);
-        let drawn: String = button.clone().map(|x| cell(&buf, x as u16, 2).symbol()).collect();
+        // Spans count from inside the panel's left frame column.
+        let drawn: String = button.clone().map(|x| cell(&buf, x as u16 + 1, 2).symbol()).collect();
         assert_eq!(
             drawn, AUTO_BUTTON,
             "width {width}: the button occupies exactly the span its hit-test reads"
@@ -3547,16 +3600,16 @@ fn replay_row_grows_tab_and_tracks_hit_testing() {
     assert_eq!(app.tabs[0].rows(), 5, "a replay row grows the tab by one");
     // Rows: title, search, name(2), path(3), process(4), replay(5), separator(6).
     assert_eq!(app.shell_at_row(5), Some((0, 0)), "the replay row belongs to its shell");
-    assert_eq!(app.replay_at(5, 5), Some((0, 0)), "the icon hit-tests on the replay row");
+    assert_eq!(app.replay_at(5, 6), Some((0, 0)), "the icon hit-tests on the replay row");
     assert_eq!(app.shell_at_row(6), Some((0, 0)), "the separator follows the replay row");
-    // The button spans the icon through the command it re-runs: `{bar}    🔁 ` is
-    // REPLAY_PAD (8) columns, then the 10 columns of `cargo test`.
-    assert_eq!(app.replay_at(5, 17), Some((0, 0)), "the command's last column is still the button");
-    assert_eq!(app.replay_at(5, 18), None, "past the command's end misses");
+    // The button spans the icon through the command it re-runs: past the left
+    // frame, `{bar}    🔁 ` is REPLAY_PAD (8) columns, then the 10 of `cargo test`.
+    assert_eq!(app.replay_at(5, 18), Some((0, 0)), "the command's last column is still the button");
+    assert_eq!(app.replay_at(5, 19), None, "past the command's end misses");
     // Losing replayability shrinks it back and removes the button.
     app.tabs[0].shells[0].last_cmd = None;
     assert_eq!(app.tabs[0].rows(), 4, "shrinks back when the command clears");
-    assert!((0..8).all(|r| app.replay_at(r, 5).is_none()), "no button target once shrunk");
+    assert!((0..8).all(|r| app.replay_at(r, 6).is_none()), "no button target once shrunk");
 }
 
 #[test]
@@ -3567,11 +3620,11 @@ fn replay_suppressed_while_non_shell_in_foreground() {
     app.tabs[0].shells[0].last_cmd = Some("echo hi".into());
     app.tabs[0].shells[0].process = "deno".into();
     // A program in the foreground → no replay row exists, so nothing hits.
-    assert!((0..8).all(|r| app.replay_at(r, 5).is_none()), "no icon while a program runs");
+    assert!((0..8).all(|r| app.replay_at(r, 6).is_none()), "no icon while a program runs");
     // A shell restores the replay row (below the process row) with its icon.
     app.tabs[0].shells[0].process = "bash".into();
-    assert_eq!(app.replay_at(5, 5), Some((0, 0)), "icon back on the replay row at the shell prompt");
-    assert_eq!(app.replay_at(4, 5), None, "the process row itself has no icon");
+    assert_eq!(app.replay_at(5, 6), Some((0, 0)), "icon back on the replay row at the shell prompt");
+    assert_eq!(app.replay_at(4, 6), None, "the process row itself has no icon");
 }
 
 #[test]
@@ -3673,13 +3726,13 @@ fn replay_types_and_confirms_via_alt_r_and_click() {
         ),
         "Alt+r typed and confirmed the command"
     );
-    // Click on the button: the hit-test spans the icon (column 5, one space past
+    // Click on the button: the hit-test spans the icon (column 6, one space past
     // the process `└`) through the command text on the replay row (buffer row 5).
     app.tabs[0].shells[0].process = "bash".into();
     app.tabs[0].shells[0].last_cmd = Some("echo RICON_REPLAY_$((2+2))".into());
-    assert_eq!(app.replay_at(5, 5), Some((0, 0)), "click lands on the icon");
-    assert_eq!(app.replay_at(5, 4), None, "the indent before the icon misses");
-    assert_eq!(app.replay_at(4, 5), None, "the process row has no icon");
+    assert_eq!(app.replay_at(5, 6), Some((0, 0)), "click lands on the icon");
+    assert_eq!(app.replay_at(5, 5), None, "the indent before the icon misses");
+    assert_eq!(app.replay_at(4, 6), None, "the process row has no icon");
     // The command is head-truncated to the sidebar, so it runs to the last column.
     assert_eq!(app.replay_at(5, app.sidebar_width - 2), Some((0, 0)), "the command text is the button too");
     assert_eq!(app.replay_at(5, app.sidebar_width - 1), None, "the border column is not");
@@ -4429,11 +4482,11 @@ fn emoji_presentation_selector_never_widens_a_pane_cell() {
         .parser
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .process("\x1b[18;1Ha\u{26a0}\u{fe0f}b".as_bytes());
+        .process("\x1b[10;1Ha\u{26a0}\u{fe0f}b".as_bytes());
     let buf = render(&mut app, W, H);
-    let x = app.sidebar_width;
-    assert_eq!(buf[(x + 1, 17)].symbol(), "\u{26a0}");
-    assert_eq!(buf[(x + 2, 17)].symbol(), "b");
+    let x = app.sidebar_width + 1; // the pane's first column, past its frame
+    assert_eq!(buf[(x + 1, 10)].symbol(), "\u{26a0}");
+    assert_eq!(buf[(x + 2, 10)].symbol(), "b");
 }
 
 #[test]
@@ -4472,6 +4525,25 @@ fn ricon_mode_picks_tabs_and_esc_belongs_to_the_shell_outside_it() {
     app.on_key(key(KeyCode::Char('m'), KeyModifiers::ALT)).expect("alt+m");
     app.on_key(key(KeyCode::Char('m'), KeyModifiers::ALT)).expect("alt+m");
     assert_eq!(app.focus, Focus::Shell, "Alt+m toggles back");
+}
+
+#[test]
+fn the_part_keys_go_to_wears_the_thick_pastel_frame() {
+    // Both parts are always framed (switching modes never resizes a shell);
+    // the frame of the one keys go to is thick and pastel, the other thin.
+    let mut app = test_app(&[1]);
+    let (side, pane) = (app.sidebar_width - 1, app.sidebar_width);
+    let frame = |buf: &Buffer, x: u16| (cell(buf, x, 3).symbol().to_owned(), cell(buf, x, 3).fg);
+    app.focus = Focus::Shell;
+    let buf = render(&mut app, 60, 10);
+    assert_eq!(frame(&buf, pane), ("┃".into(), ACTIVE_BG), "shell mode: the pane's frame lights up");
+    assert_eq!(frame(&buf, side).0, "│", "the sidebar's stays thin");
+    let size = (app.pty_rows, app.pty_cols);
+    app.focus = Focus::Tabs;
+    let buf = render(&mut app, 60, 10);
+    assert_eq!(frame(&buf, side), ("┃".into(), ACTIVE_BG), "ricon mode: the sidebar's frame lights up");
+    assert_eq!(frame(&buf, pane).0, "│", "the pane's turns thin");
+    assert_eq!((app.pty_rows, app.pty_cols), size, "no resize on a mode switch");
 }
 
 #[test]

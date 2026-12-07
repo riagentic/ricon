@@ -33,7 +33,7 @@
 ## Modes
 - two modes: shell mode (keys go to the shell or the app in it — Esc included) and ricon mode (keys drive the tab list, nothing reaches the shell)
 - Alt+m toggles the mode; Ctrl+f, a click on a tab or on the search row enter ricon mode; a click in the pane returns to shell mode
-- the sidebar title reads ` ricon · tabs ` on the active colors while in ricon mode
+- the sidebar and the pane are always framed (a mode switch never resizes a shell): the part keys go to wears a thick pastel frame, the other a thin gray one; in ricon mode the sidebar title reads ` ricon · tabs ` on the active colors and the pane hides its cursor
 - in ricon mode: ↑/↓ pick a tab among the shown ones, Enter goes to its shell, `+` expands tabs (name, shells, processes), `-` collapses them to the name row only; the choice is persisted with the session
 - Esc in ricon mode resets the search: the filter is cleared and every tab is visible again; with no search active, Esc returns to shell mode
 

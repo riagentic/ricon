@@ -10,6 +10,7 @@ A fast terminal console with **vertical tabs** — built with [ratatui](https://
 
 - 🗂️ **Vertical tabs** — entries show folder, full path, running process + activity spinner.
 - 🐚 **Subshells** — `Alt+s` adds extra shells to a tab; they move with it and add their own path/process rows.
+- 🔲 **Framed parts** — the sidebar and the terminal pane each sit in a frame; the part your keys go to wears a thick pastel one, the other a thin gray one (and in ricon mode the pane hides its cursor). Both frames are always there, so switching modes never resizes a shell.
 - ⭐ **Favorites** — `Alt+Shift+f` pins a tab into the favorites block at the top of the sidebar.
 - 🧭 **Two modes** — shell mode (every key, `Esc` included, goes to the shell or app) and ricon mode (`Alt+m`, or click a tab): `↑`/`↓` pick a tab, `Enter` goes to it, `-` collapses the tabs to one row each, `+` expands them, `Esc` resets the search (or, with none, goes back to the shell).
 - 🔎 **Search** — a search row above the tabs (focused at start, or `Ctrl+f`) filters tabs by path as you type; `Enter` keeps the filter so you can pick a match with `↑`/`↓`, `Esc` clears it and every tab shows again.

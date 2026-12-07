@@ -31,11 +31,11 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem},
+    widgets::{Block, BorderType, Clear, List, ListItem},
 };
 use tui_term::{
     vt100::{self, MouseProtocolEncoding, MouseProtocolMode},
-    widget::PseudoTerminal,
+    widget::{Cursor, PseudoTerminal},
 };
 
 mod session;
@@ -1972,10 +1972,24 @@ impl App {
         Ok(())
     }
 
-    /// Sidebar rows available for tabs (row 0 is the " ricon " title, row 1
-    /// the search row).
+    /// Sidebar rows available for tabs (row 0 is the frame's top with the
+    /// " ricon " title, row 1 the search row, the last row the frame's bottom).
     fn viewport_rows(&self) -> usize {
-        self.sidebar_rows.saturating_sub(2) as usize
+        self.sidebar_rows.saturating_sub(3) as usize
+    }
+
+    /// The tab list's width as `tab_item` and its hit-tests measure it: the
+    /// panel minus its left frame column (the right one is the border they
+    /// already budget for). Columns are counted from inside the left frame.
+    fn list_width(&self) -> u16 {
+        self.sidebar_width.saturating_sub(1)
+    }
+
+    /// The pane grid cell (row, col) under screen cell (`row`, `col`), or
+    /// `None` outside the grid — the sidebar, the pane's frame, the footer.
+    fn pane_cell(&self, row: u16, col: u16) -> Option<(u16, u16)> {
+        let (r, c) = (row.checked_sub(1)?, col.checked_sub(self.sidebar_width + 1)?);
+        (r < self.pty_rows && c < self.pty_cols).then_some((r, c))
     }
 
     /// Total rows every shown tab would occupy — tabs have variable height
@@ -2044,9 +2058,9 @@ impl App {
     /// stretch is the button, so a click needn't land on the two-cell emoji.
     fn replay_at(&self, row: u16, col: u16) -> Option<(usize, usize)> {
         let (tab, shell, replay_row) = self.hit(row)?;
-        (replay_row
-            && replay_span(&self.tabs[tab].shells[shell], self.sidebar_width).contains(&(col as usize)))
-        .then_some((tab, shell))
+        let col = col.checked_sub(1)? as usize; // inside the left frame
+        (replay_row && replay_span(&self.tabs[tab].shells[shell], self.list_width()).contains(&col))
+            .then_some((tab, shell))
     }
 
     /// The tab whose `auto` button (`row`, `col`) hits: the button sits on a
@@ -2054,10 +2068,11 @@ impl App {
     /// Walks the same shown-tab heights as `hit`.
     fn auto_at(&self, row: u16, col: u16) -> Option<usize> {
         let mut r = (row as usize).checked_sub(2)?;
+        let col = col.checked_sub(1)? as usize; // inside the left frame
         for (&i, h) in self.drawn_tabs() {
             if r == 0 {
-                return auto_button(i, &self.tabs[i], self.sidebar_width)
-                    .is_some_and(|span| span.contains(&(col as usize)))
+                return auto_button(i, &self.tabs[i], self.list_width())
+                    .is_some_and(|span| span.contains(&col))
                     .then_some(i);
             }
             if r < h {
@@ -2158,7 +2173,7 @@ impl App {
         }
         // The footer's button (just left of the version corner) toggles copy mode.
         if let MouseEventKind::Down(MouseButton::Left) = mouse.kind
-            && mouse.row == self.pty_rows
+            && mouse.row == self.pty_rows + 2 // below the pane's frame
             && copy_button_x(self.term_width).is_some_and(|(from, to)| (from..to).contains(&mouse.column))
         {
             self.toggle_copy_mode();
@@ -2172,8 +2187,8 @@ impl App {
             && matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left)))
         .then(|| {
             self.pos_at((
-                mouse.row.min(pr.saturating_sub(1)),
-                mouse.column.saturating_sub(sw).min(pc.saturating_sub(1)),
+                mouse.row.saturating_sub(1).min(pr.saturating_sub(1)),
+                mouse.column.saturating_sub(sw + 1).min(pc.saturating_sub(1)),
             ))
         });
         match (self.selection.as_mut(), mouse.kind) {
@@ -2305,7 +2320,21 @@ impl App {
             }
             _ => {}
         }
-        if mouse.column >= self.sidebar_width && mouse.row < self.pty_rows {
+        // A drag or release that strays onto the pane's frame still belongs to
+        // what the press started (an app's drag, a split being moved): it is
+        // clamped to the grid's edge, never dropped.
+        let strayed = matches!(mouse.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_))
+            && mouse.column >= self.sidebar_width
+            && mouse.row <= self.pty_rows + 1;
+        let cell = self.pane_cell(mouse.row, mouse.column).or_else(|| {
+            strayed.then(|| {
+                (
+                    mouse.row.saturating_sub(1).min(self.pty_rows.saturating_sub(1)),
+                    mouse.column.saturating_sub(self.sidebar_width + 1).min(self.pty_cols.saturating_sub(1)),
+                )
+            })
+        });
+        if let Some(cell) = cell {
             // A press in the pane hands typing back to the shell.
             if matches!(mouse.kind, MouseEventKind::Down(_)) {
                 self.focus = Focus::Shell;
@@ -2347,7 +2376,6 @@ impl App {
                     // gestures every terminal has, reconstructed from timing
                     // because hosts only ever report single presses.
                     MouseEventKind::Down(MouseButton::Left) => {
-                        let cell = (mouse.row, mouse.column - self.sidebar_width);
                         let shell = (self.active, self.tabs[self.active].active);
                         match self.click_count(cell) {
                             2 => self.select_span(shell, self.word_at(cell)),
@@ -2382,8 +2410,7 @@ impl App {
                     _ => {}
                 }
             }
-            let (col, row) = (mouse.column - self.sidebar_width, mouse.row);
-            if let Some(bytes) = encode_mouse(&mouse, col, row, &modes) {
+            if let Some(bytes) = encode_mouse(&mouse, cell.1, cell.0, &modes) {
                 self.forward(&bytes);
             }
         }
@@ -2728,11 +2755,13 @@ impl App {
         // so the pane never collapses to nothing.
         let max = area.width.saturating_sub(MIN_PANE_WIDTH).max(MIN_SIDEBAR_WIDTH);
         self.sidebar_width = self.sidebar_width.clamp(MIN_SIDEBAR_WIDTH, max);
-        if area.height < 3 || area.width <= self.sidebar_width + 1 {
+        if area.height < 4 || area.width <= self.sidebar_width + 2 {
             return;
         }
-        let rows = area.height - 1; // one line reserved for the status bar
-        let cols = area.width - self.sidebar_width;
+        // The status bar takes one line, the pane's frame a line above and
+        // below and a column either side.
+        let rows = area.height - 3;
+        let cols = area.width - self.sidebar_width - 2;
         if (rows, cols) != (self.pty_rows, self.pty_cols) {
             (self.pty_rows, self.pty_cols) = (rows, cols);
             self.dirty = true;
@@ -2764,14 +2793,30 @@ fn draw(frame: &mut Frame, app: &mut App) {
         Layout::horizontal([Constraint::Length(app.sidebar_width), Constraint::Min(1)]).areas(body);
 
     // Sidebar: the " ricon " title row, then the search row, then the tabs.
-    // The title marks ricon mode: highlighted while keys drive the tab list.
-    let title = match app.focus {
-        Focus::Shell => Line::from(" ricon ").bold(),
-        _ => Line::from(" ricon · tabs ").bold().style(Style::new().bg(ACTIVE_BG).fg(ACTIVE_FG)),
+    // Both parts always wear a frame, so switching modes never resizes the
+    // shells; the one keys go to is thick and pastel, the other thin and dim.
+    // In ricon mode the pane also hides its cursor (see below).
+    let ricon_mode = app.focus != Focus::Shell;
+    let frame_of = |active: bool| {
+        let block = Block::bordered();
+        if active {
+            block.border_type(BorderType::Thick).border_style(Style::new().fg(ACTIVE_BG))
+        } else {
+            block.border_style(Style::new().fg(Color::DarkGray))
+        }
     };
-    let block = Block::new().borders(Borders::RIGHT).title(title.centered());
+    let title = if ricon_mode {
+        Line::from(" ricon · tabs ").bold().style(Style::new().bg(ACTIVE_BG).fg(ACTIVE_FG))
+    } else {
+        Line::from(" ricon ").bold()
+    };
+    let block = frame_of(ricon_mode).title(title.centered());
     let inner = block.inner(sidebar);
     frame.render_widget(block, sidebar);
+    let pane_frame = frame_of(!ricon_mode);
+    let pane_outer = pane;
+    let pane = pane_frame.inner(pane_outer);
+    frame.render_widget(pane_frame, pane_outer);
     let [search_area, list_area] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
     // Search row (kata ui.md): filters the tab list as it is typed; a block
     // caret marks focus (app start, Alt+f, or a click on the row).
@@ -2791,7 +2836,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
     let visible = app.visible_tabs();
     let items = app.shown[visible]
         .iter()
-        .map(|&i| tab_item(i, &app.tabs[i], i == app.active, app.sidebar_width, app.collapsed));
+        .map(|&i| tab_item(i, &app.tabs[i], i == app.active, app.list_width(), app.collapsed));
     frame.render_widget(List::new(items), list_area);
 
     app.sync_selection();
@@ -2801,7 +2846,11 @@ fn draw(frame: &mut Frame, app: &mut App) {
         let tab = &app.tabs[app.active];
         let shell = tab.active_shell();
         let parser = shell.parser.lock().unwrap_or_else(PoisonError::into_inner);
-        frame.render_widget(PseudoTerminal::new(parser.screen()), pane);
+        let mut cursor = Cursor::default();
+        if ricon_mode {
+            cursor.hide(); // keys go to the tab list, not here
+        }
+        frame.render_widget(PseudoTerminal::new(parser.screen()).cursor(cursor), pane);
         // vt100 lays an emoji + U+FE0F into ONE cell, but ratatui measures that
         // symbol as two and skips writing the cell after it — whatever the host
         // had there stayed on screen. Drop the selector so both agree on one.
