@@ -1,0 +1,10 @@
+# aio.toml: ricon's aio-rs config. Its saved session is the `session` cell
+# (`ax state ricon session`, `ax events ricon`, `ax data ricon`).
+[app]
+id = "ricon"       # its data's home: never change it
+name = "ricon"
+mode = "cli"
+version = "0.5"
+
+[history]
+keep = "30d"       # every session change, kept this long

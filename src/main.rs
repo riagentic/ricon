@@ -38,7 +38,10 @@ use tui_term::{
     widget::PseudoTerminal,
 };
 
+mod session;
 mod transcript;
+use aio::Door;
+use session::{Session, SessionCalls, ShellState, TabState};
 use transcript::{Meta, Pump, Transcript};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -230,6 +233,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     release_host_terminal(enhanced);
     drain_host_input();
     ratatui::restore();
+    // The session's last change written whole before the process ends.
+    aio::shutdown(Duration::from_secs(2));
     result
 }
 
@@ -1371,9 +1376,11 @@ struct App {
     /// tabs and subshells when the active shell's directory can't be read
     /// (new shells otherwise inherit the active tab's cwd).
     base: PathBuf,
-    /// Last session (folder + command per tab, copy mode) written to disk;
-    /// persisted on change.
-    saved_session: Session,
+    /// The saved session (`session.rs`): written on change. Held in memory
+    /// only by a nested ricon or a second one (see `open_session`).
+    session: aio::Source<Session>,
+    /// The app's aio-rs dirs, locked while this ricon owns the session.
+    _dirs: Option<aio::paths::AppDirs>,
     /// Last persistence attempt — persisting runs at 1 Hz off the sampling
     /// caches, not every frame.
     persisted: Instant,
@@ -1456,40 +1463,6 @@ struct App {
     closing: Vec<thread::JoinHandle<()>>,
 }
 
-/// One persisted shell: its folder and the command running in it (if any).
-#[derive(Clone, PartialEq, Debug)]
-struct ShellState {
-    cwd: PathBuf,
-    cmd: Option<String>,
-}
-
-/// One persisted tab: its shells (parent first, then subshells in order),
-/// which shell was active, whether it was the active tab at save time,
-/// whether it was marked as a favorite, and its auto-feature state.
-#[derive(Clone, PartialEq, Debug)]
-struct TabState {
-    shells: Vec<ShellState>,
-    active_shell: usize,
-    active: bool,
-    favorite: bool,
-    auto: bool,
-}
-
-/// Everything the session file holds: the tabs, and the app-wide copy mode
-/// (on unless it was switched off — a fresh install starts with it on).
-#[derive(Clone, PartialEq, Debug)]
-struct Session {
-    tabs: Vec<TabState>,
-    copy_mode: bool,
-    collapsed: bool,
-}
-
-impl Default for Session {
-    fn default() -> Self {
-        Self { tabs: Vec::new(), copy_mode: true, collapsed: false }
-    }
-}
-
 /// Where keys go. `Shell`: everything the app does not claim reaches the
 /// active shell, Esc included (shell mode). `Tabs`: ricon mode — ↑/↓ pick a
 /// tab, `+`/`-` expand/collapse, Enter returns to the shell, Esc clears the
@@ -1518,7 +1491,8 @@ impl App {
             sidebar_rows: 0,
             shown_active: 0,
             base,
-            saved_session: Session::default(),
+            session: aio::Source::Local(aio::Handle::memory()),
+            _dirs: None,
             persisted: Instant::now(),
             branch: None,
             branch_cwd: None,
@@ -1557,11 +1531,14 @@ impl App {
         // there is no (still-valid) session.
         // Drop shells whose folder no longer exists; a tab left with none is
         // dropped entirely.
-        let session = load_session();
+        (app.session, app._dirs) = open_session();
+        import_legacy_session(&app.session);
+        let session = app.session.state();
         app.copy_mode = session.copy_mode;
         app.collapsed = session.collapsed;
         let restored: Vec<TabState> = session
             .tabs
+            .clone()
             .into_iter()
             .filter_map(|mut t| {
                 t.shells.retain(|s| s.cwd.is_dir());
@@ -2568,10 +2545,17 @@ impl App {
                 auto: t.auto,
             })
             .collect();
-        let session = Session { tabs, copy_mode: self.copy_mode, collapsed: self.collapsed };
-        if session != self.saved_session {
-            save_session(&session);
-            self.saved_session = session;
+        // Only a change is an event: the loop asks every second.
+        let (same_tabs, copy_mode, collapsed) =
+            self.session.read(|s| (s.tabs == tabs, s.copy_mode, s.collapsed));
+        if !same_tabs {
+            let _ = self.session.keep_tabs(tabs);
+        }
+        if copy_mode != self.copy_mode {
+            let _ = self.session.set_copy_mode(self.copy_mode);
+        }
+        if collapsed != self.collapsed {
+            let _ = self.session.set_collapsed(self.collapsed);
         }
     }
 
@@ -3437,7 +3421,7 @@ impl Probe {
         let (session, model) = self.opencode_session()?;
         // The answer still streaming has no total yet (0), and reading it made
         // the footer flicker to nothing on every probe.
-        let used: u64 = self
+        let used: i64 = self
             .db()?
             .query_row(
                 "SELECT json_extract(data, '$.tokens.total') FROM message \
@@ -3448,6 +3432,7 @@ impl Probe {
                 |row| row.get(0),
             )
             .ok()?;
+        let used = u64::try_from(used).ok()?;
         let max = json_string(model, "providerID")
             .zip(json_string(model, "id"))
             .and_then(|(provider, id)| opencode_context_limit(&provider, &id));
@@ -3605,9 +3590,12 @@ fn opencode_context_limit(provider: &str, id: &str) -> Option<u64> {
     }
     let catalog = std::fs::read_to_string(&path).ok()?;
     let limit = rusqlite::Connection::open_in_memory()
-        .and_then(|db| db.query_row("SELECT json_extract(?1, ?2)", [&catalog, &key], |row| row.get(0)))
+        .and_then(|db| {
+            db.query_row("SELECT json_extract(?1, ?2)", [&catalog, &key], |row| row.get::<_, Option<i64>>(0))
+        })
         .ok()
-        .flatten();
+        .flatten()
+        .and_then(|n| u64::try_from(n).ok());
     limits.insert(key, limit);
     limit
 }
@@ -3970,7 +3958,8 @@ fn abbreviate_home(path: &str) -> String {
     }
 }
 
-/// Session file under XDG state home: one shell per line as
+/// The pre-0.5 session file under XDG state home, read once to move it into
+/// the cell (`import_legacy_session`): one shell per line as
 /// `[>][!][@][+][*]folder\tcommand`. A line without `+` starts a new tab (its
 /// parent); `+` lines are that tab's subshells in order. `>` marks the active
 /// tab, `!` a favorite tab, `@` a tab whose auto feature is on (both parent
@@ -3992,13 +3981,41 @@ fn session_path() -> Option<PathBuf> {
     Some(base.join("ricon").join("session"))
 }
 
-/// The session as last saved: its tabs in order, each with its shells (none
-/// if nothing was saved), and the copy-mode setting.
-fn load_session() -> Session {
+/// The app's session cell: its saved store, locked to this ricon. A ricon
+/// inside ricon, or a second one while the first runs, keeps its session in
+/// memory — it would otherwise replay itself on every restart, or fight the
+/// first one over the same tabs.
+fn open_session() -> (aio::Source<Session>, Option<aio::paths::AppDirs>) {
+    let memory = || aio::Source::Local(aio::Handle::memory());
     if nested() {
-        return Session::default(); // see `save_session`
+        return (memory(), None);
     }
-    let text = session_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let cfg = aio::config!();
+    let opened = aio::paths::plan_app(&cfg, &aio::paths::Ask::default())
+        .and_then(|plan| aio::paths::AppDirs::planned(&cfg.app.id, plan))
+        .and_then(|dirs| Ok((aio::Source::open(&dirs.store).map_err(std::io::Error::other)?, dirs)));
+    match opened {
+        Ok((session, dirs)) => (session, Some(dirs)),
+        Err(_) => (memory(), None),
+    }
+}
+
+/// Move a pre-0.5 session file into an empty cell, once: the file is renamed
+/// to `session.imported` afterwards so it is never read again.
+fn import_legacy_session(door: &impl Door<Session>) {
+    let Some(path) = session_path().filter(|p| p.is_file()) else { return };
+    if !door.read(|s| s.tabs.is_empty()) {
+        return;
+    }
+    let old = parse_legacy_session(&std::fs::read_to_string(&path).unwrap_or_default());
+    let kept = door.keep_tabs(old.tabs).and_then(|()| door.set_copy_mode(old.copy_mode));
+    if kept.and_then(|()| door.set_collapsed(old.collapsed)).is_ok() {
+        let _ = std::fs::rename(&path, path.with_file_name("session.imported"));
+    }
+}
+
+/// A pre-0.5 session file's text as the cell's state.
+fn parse_legacy_session(text: &str) -> Session {
     let mut tabs: Vec<TabState> = Vec::new();
     let copy_mode = !text.lines().any(|l| l == COPY_OFF_LINE);
     let collapsed = text.lines().any(|l| l == COLLAPSED_LINE);
@@ -4047,16 +4064,6 @@ fn load_session() -> Session {
     Session { tabs, copy_mode, collapsed }
 }
 
-/// Flatten `s` to a single session-file field: the format is one line per
-/// shell, split once on a tab, so a newline or tab inside a path or a command
-/// would be read back as a field boundary. A pasted multi-line command then
-/// reopened as extra tabs rooted at whatever its second line happened to say.
-/// Both characters become a space — the value is a label to restore, and one
-/// that reads correctly beats one that parses back into a different session.
-fn one_line(s: &str) -> String {
-    s.replace(['\n', '\r', '\t'], " ")
-}
-
 /// Create `dir` and any missing parents as owner-only (0700), whatever the
 /// umask: what ricon keeps — commands, AI session transcripts — can carry
 /// secrets, and a permissive umask must not hand them to other users.
@@ -4072,68 +4079,6 @@ fn private_file() -> std::fs::OpenOptions {
     let mut options = std::fs::OpenOptions::new();
     options.mode(0o600);
     options
-}
-
-fn save_session(session: &Session) {
-    // A ricon inside ricon keeps no session: it would replay itself on every
-    // restart, and fight the outer one over the same file.
-    if nested() {
-        return;
-    }
-    let Some(path) = session_path() else { return };
-    if let Some(dir) = path.parent() {
-        let _ = private_dir(dir);
-    }
-    let mut body: Vec<String> = Vec::new();
-    if !session.copy_mode {
-        body.push(COPY_OFF_LINE.to_string());
-    }
-    if session.collapsed {
-        body.push(COLLAPSED_LINE.to_string());
-    }
-    for tab in &session.tabs {
-        for (i, shell) in tab.shells.iter().enumerate() {
-            // `>` active tab, `!` favorite, `@` auto on (parent line only),
-            // `+` subshell, `*` active shell.
-            let mut mark = String::new();
-            if i == 0 && tab.active {
-                mark.push('>');
-            }
-            if i == 0 && tab.favorite {
-                mark.push('!');
-            }
-            if i == 0 && tab.auto {
-                mark.push('@');
-            }
-            if i > 0 {
-                mark.push('+');
-            }
-            if i == tab.active_shell {
-                mark.push('*');
-            }
-            let cwd = one_line(&shell.cwd.display().to_string());
-            body.push(match &shell.cmd {
-                Some(cmd) => format!("{mark}{cwd}\t{}", one_line(cmd)),
-                None => format!("{mark}{cwd}"),
-            });
-        }
-    }
-    // Staged, then renamed into place: a crash or a full disk mid-write must
-    // leave the previous session, never a truncated one. (No fsync — this runs
-    // on the UI thread, and a rename over the old file is flushed by the
-    // filesystem's own replace-on-rename handling.)
-    let staged = path.with_extension("new");
-    let written = private_file()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&staged)
-        .and_then(|mut file| file.write_all(body.join("\n").as_bytes()));
-    if written.is_ok() {
-        let _ = std::fs::rename(&staged, &path);
-    } else {
-        let _ = std::fs::remove_file(&staged);
-    }
 }
 
 /// A timestamp `ago` in the past, used to arm a throttled check so it fires on

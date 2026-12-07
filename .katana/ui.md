@@ -18,7 +18,7 @@
 - a plain click (no drag) in the pane clears any selection; resizing the pane clears it (its grid coordinates go stale)
 
 ### Copy mode: selecting over an app that grabbed the mouse
-- copy mode is on by default and is a setting, not a one-shot gesture: it is switched by the status-bar button or Alt+c, and the choice is persisted with the session (`#copy off` line)
+- copy mode is on by default and is a setting, not a one-shot gesture: it is switched by the status-bar button or Alt+c, and the choice is persisted with the session
 - with copy mode on, over an app that grabbed the mouse (a coding agent, vim, less, htop, opencode) the pane's left button and middle button belong to ricon: a plain drag selects, double-click takes a word, a middle click pastes — while the wheel, the right button and motion still reach the app, so it keeps scrolling its own content
 - with copy mode off, the whole mouse is forwarded to an app that grabbed it; Alt+drag then selects instead of forwarding (Shift+drag does too, but host terminals usually keep Shift for their own window-wide selection — which highlights whole rows, sidebar text included, so Alt is the modifier to reach for)
 - over an app that did not grab the mouse the mode changes nothing: the pane's mouse is ricon's either way, and the wheel scrolls the scrollback
@@ -34,7 +34,7 @@
 - two modes: shell mode (keys go to the shell or the app in it — Esc included) and ricon mode (keys drive the tab list, nothing reaches the shell)
 - Alt+` toggles the mode; Ctrl+f, a click on a tab or on the search row enter ricon mode; a click in the pane returns to shell mode
 - the sidebar title reads ` ricon · tabs ` on the active colors while in ricon mode
-- in ricon mode: ↑/↓ pick a tab among the shown ones, Enter goes to its shell, `+` expands tabs (name, shells, processes), `-` collapses them to the name row only; the choice is persisted (`#collapsed` line)
+- in ricon mode: ↑/↓ pick a tab among the shown ones, Enter goes to its shell, `+` expands tabs (name, shells, processes), `-` collapses them to the name row only; the choice is persisted with the session
 - Esc in ricon mode resets the search: the filter is cleared and every tab is visible again; with no search active, Esc returns to shell mode
 
 ## Search row

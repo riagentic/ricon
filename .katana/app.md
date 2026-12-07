@@ -55,6 +55,8 @@
 - favorite tabs are persisted
 - active shells are persisted
 - active tab is persisted
+- the session lives in the aio-rs `session` cell (state.db in the app's aio-rs data dir); a pre-0.5 session file is imported once, then renamed `session.imported`
+- only the first ricon owns the session: a nested ricon, or a second one while the first runs, keeps its tabs in memory and never touches the saved session
 
 ## Shortcuts
 - Alt+c switches copy mode on / off (select console text over an app that owns the mouse)

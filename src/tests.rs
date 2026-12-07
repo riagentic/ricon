@@ -138,7 +138,8 @@ fn test_app(shell_counts: &[usize]) -> App {
         sidebar_rows: 1000,
         shown_active: 0,
         base,
-        saved_session: Session::default(),
+        session: aio::Source::Local(aio::Handle::memory()),
+        _dirs: None,
         persisted: Instant::now(),
         branch: None,
         branch_cwd: None,
@@ -629,38 +630,35 @@ fn sample_states() -> Vec<TabState> {
 }
 
 #[test]
-fn session_roundtrip_preserves_everything() {
-    // Kata app.md: tabs, folders, commands, favorites, active tab and active
-    // shell are all persisted and restored.
+fn session_cell_keeps_everything_across_a_restart() {
+    // Kata app.md: tabs, folders, commands, favorites, auto, active tab and
+    // shell, copy mode and the collapsed list all come back from the store.
+    // A command keeps its newlines and tabs: the cell is no line format.
     let dir = tempfile::tempdir().expect("tempdir");
-    with_state_home(dir.path(), || {
-        let session = Session { tabs: sample_states(), copy_mode: true, collapsed: false };
-        save_session(&session);
-        assert_eq!(load_session(), session);
-        // Copy mode off is the one app-wide setting the file carries (kata
-        // ui.md); on is the default and is not written.
-        let off = Session { copy_mode: false, ..session };
-        save_session(&off);
-        assert_eq!(load_session(), off);
-        let text = std::fs::read_to_string(session_path().expect("path")).expect("file");
-        assert!(text.starts_with(COPY_OFF_LINE), "the setting line leads the file: {text:?}");
-        // So is a collapsed tab list (`-`); expanded is the default.
-        let collapsed = Session { collapsed: true, ..off };
-        save_session(&collapsed);
-        assert_eq!(load_session(), collapsed);
+    let store = dir.path().join("state.db");
+    let mut tabs = sample_states();
+    tabs[0].shells[0].cmd = Some("for f in *; do\n\techo \"$f\"\ndone".into());
+    {
+        let door = aio::Source::<Session>::open(&store).expect("open");
+        door.keep_tabs(tabs.clone()).expect("keep");
+        door.set_copy_mode(false).expect("copy");
+        door.set_collapsed(true).expect("collapse");
+    }
+    let door = aio::Source::<Session>::open(&store).expect("reopen");
+    door.read(|s| {
+        assert_eq!(s.tabs, tabs);
+        assert!(!s.copy_mode);
+        assert!(s.collapsed);
     });
 }
 
 #[test]
-fn session_file_and_folder_are_private_whatever_the_umask() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().expect("tempdir");
-    with_state_home(dir.path(), || {
-        save_session(&Session { tabs: sample_states(), copy_mode: true, collapsed: false });
-        let path = session_path().expect("path");
-        let mode = |p: &Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
-        assert_eq!(mode(&path), 0o600, "commands can carry secrets");
-        assert_eq!(mode(path.parent().expect("dir")), 0o700);
+fn a_fresh_session_has_copy_mode_on_and_no_tabs() {
+    let door = aio::Handle::<Session>::memory();
+    door.read(|s| {
+        assert!(s.tabs.is_empty());
+        assert!(s.copy_mode, "copy mode is on for a fresh install");
+        assert!(!s.collapsed, "the tab list starts expanded");
     });
 }
 
@@ -678,31 +676,17 @@ fn shells_are_marked_as_running_inside_ricon() {
 }
 
 #[test]
-fn session_empty_and_missing_files_load_as_no_tabs() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    with_state_home(dir.path(), || {
-        assert_eq!(load_session(), Session::default());
-        assert!(load_session().copy_mode, "copy mode is on for a fresh install");
-        save_session(&Session::default());
-        assert_eq!(load_session(), Session::default());
-    });
-}
-
-#[test]
-fn session_markers_parse_in_any_order() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    with_state_home(dir.path(), || {
-        let path = session_path().expect("path");
-        std::fs::create_dir_all(path.parent().expect("dir")).expect("mkdir");
-        std::fs::write(&path, ">!*@/tmp/x\tmake -j\n+/tmp/y\n").expect("write");
-        let tabs = load_session().tabs;
-        assert_eq!(tabs.len(), 1);
-        assert!(tabs[0].active && tabs[0].favorite);
-        assert!(tabs[0].auto, "the `@` marker turns the auto feature on");
-        assert_eq!(tabs[0].active_shell, 0);
-        assert_eq!(tabs[0].shells[0].cmd.as_deref(), Some("make -j"));
-        assert_eq!(tabs[0].shells[1].cwd, PathBuf::from("/tmp/y"));
-    });
+fn legacy_session_markers_parse_in_any_order() {
+    let old = parse_legacy_session("#copy off\n#collapsed\n>!*@/tmp/x\tmake -j\n+/tmp/y\n");
+    assert!(!old.copy_mode && old.collapsed, "the setting lines");
+    assert_eq!(old.tabs.len(), 1);
+    let tab = &old.tabs[0];
+    assert!(tab.active && tab.favorite);
+    assert!(tab.auto, "the `@` marker turns the auto feature on");
+    assert_eq!(tab.active_shell, 0);
+    assert_eq!(tab.shells[0].cmd.as_deref(), Some("make -j"));
+    assert_eq!(tab.shells[1].cwd, PathBuf::from("/tmp/y"));
+    assert_eq!(parse_legacy_session(""), Session::default(), "an empty file is no tabs");
 }
 
 #[test]
@@ -711,15 +695,34 @@ fn a_pre_v0_4_session_file_still_restores_its_tabs() {
     // the default now, so the marker carries nothing — but it must still be
     // swallowed, or the path behind it parses as `-/tmp/x` and the tab is
     // dropped as a folder that no longer exists.
+    let tabs = parse_legacy_session(">!-*/tmp/x\n").tabs;
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].shells[0].cwd, PathBuf::from("/tmp/x"), "the path survives the marker");
+    assert!(!tabs[0].auto, "and the tab keeps the auto feature off");
+}
+
+#[test]
+fn the_legacy_session_file_moves_into_the_cell_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     with_state_home(dir.path(), || {
         let path = session_path().expect("path");
         std::fs::create_dir_all(path.parent().expect("dir")).expect("mkdir");
-        std::fs::write(&path, ">!-*/tmp/x\n").expect("write");
-        let tabs = load_session().tabs;
-        assert_eq!(tabs.len(), 1);
-        assert_eq!(tabs[0].shells[0].cwd, PathBuf::from("/tmp/x"), "the path survives the marker");
-        assert!(!tabs[0].auto, "and the tab keeps the auto feature off");
+        std::fs::write(&path, "#copy off\n>*/tmp/x\n").expect("write");
+        // A cell that already has tabs is never overwritten.
+        let busy = aio::Handle::<Session>::memory();
+        busy.keep_tabs(sample_states()).expect("keep");
+        import_legacy_session(&busy);
+        assert_eq!(busy.read(|s| s.tabs.clone()), sample_states());
+        assert!(path.is_file(), "and the file stays for the cell that will take it");
+        let door = aio::Handle::<Session>::memory();
+        import_legacy_session(&door);
+        door.read(|s| {
+            assert_eq!(s.tabs.len(), 1);
+            assert_eq!(s.tabs[0].shells[0].cwd, PathBuf::from("/tmp/x"));
+            assert!(!s.copy_mode);
+        });
+        assert!(!path.exists(), "the file is read once");
+        assert!(path.with_file_name("session.imported").is_file(), "and kept aside, renamed");
     });
 }
 
@@ -768,51 +771,14 @@ fn resize_keeps_the_pty_and_the_screen_on_one_size() {
 }
 
 #[test]
-fn session_survives_a_command_carrying_newlines_and_tabs() {
-    // The file is one line per shell, split once on a tab. A pasted multi-line
-    // command used to be written raw, so reloading read its continuation lines
-    // as further tabs rooted at whatever they happened to say — the session
-    // came back with tabs the user never opened.
-    let dir = tempfile::tempdir().expect("tempdir");
-    with_state_home(dir.path(), || {
-        let states = vec![TabState {
-            shells: vec![ShellState {
-                cwd: "/tmp/a".into(),
-                cmd: Some("for f in *; do\n\techo \"$f\"\ndone".into()),
-            }],
-            active_shell: 0,
-            active: true,
-            favorite: false,
-            auto: true,
-        }];
-        save_session(&Session { tabs: states, ..Session::default() });
-        let back = load_session().tabs;
-        assert_eq!(back.len(), 1, "one shell persisted stays one tab, got {back:#?}");
-        assert_eq!(back[0].shells.len(), 1);
-        assert_eq!(back[0].shells[0].cwd, PathBuf::from("/tmp/a"));
-        assert_eq!(
-            back[0].shells[0].cmd.as_deref(),
-            Some("for f in *; do  echo \"$f\" done"),
-            "the command is flattened to one line, not split into new tabs"
-        );
-    });
-}
-
-#[test]
 fn persist_now_writes_once_per_change() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    with_state_home(dir.path(), || {
-        let mut app = test_app(&[1]);
-        app.persist_now();
-        let first = app.saved_session.clone();
-        assert_eq!(first.tabs.len(), 1);
-        assert!(first.tabs[0].active);
-        let path = session_path().expect("path");
-        let written = std::fs::metadata(&path).expect("session file").modified().expect("mtime");
-        app.persist_now(); // unchanged session → no rewrite
-        assert_eq!(std::fs::metadata(&path).expect("session file").modified().expect("mtime"), written);
-        assert_eq!(app.saved_session, first);
-    });
+    let mut app = test_app(&[1]);
+    app.persist_now();
+    let first = app.session.state();
+    assert_eq!(first.tabs.len(), 1);
+    assert!(first.tabs[0].active);
+    app.persist_now(); // unchanged session → no event
+    assert!(Arc::ptr_eq(&first, &app.session.state()), "nothing committed without a change");
 }
 
 #[test]
@@ -1036,68 +1002,65 @@ fn ctrl_c_is_never_shadowed_and_takes_the_highlight_down() {
 fn footer_button_shows_and_toggles_copy_mode_and_persists_it() {
     // Kata ui.md: the footer button (flush left of the version) shows copy
     // mode — on by default — and switches it; the choice is persisted at once.
-    let dir = tempfile::tempdir().expect("tempdir");
-    with_state_home(dir.path(), || {
-        let mut app = test_app(&[1]);
-        assert!(app.copy_mode, "on by default");
-        let (w, h) = (app.sidebar_width + 80, 25);
-        app.term_width = w;
-        let (from, to) = copy_button_x(w).expect("the button fits an 80-column pane");
-        let label = |app: &mut App| {
-            let buf = render(app, w, h);
-            let footer = row_text(&buf, h - 1, w);
-            assert!(
-                footer.ends_with(concat!("v", env!("CARGO_PKG_VERSION"), " ")),
-                "version keeps the corner"
-            );
-            (
-                footer.chars().skip(from as usize).take((to - from) as usize).collect::<String>(),
-                cell(&buf, from, h - 1).bg,
-            )
-        };
-        assert_eq!(
-            label(&mut app),
-            (COPY_ON_BUTTON.to_string(), SELECT_BG),
-            "on: the selection color, at its hit-test columns"
-        );
-
-        let click = |app: &mut App, column: u16| {
-            let ev = MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column,
-                row: app.pty_rows,
-                modifiers: KeyModifiers::NONE,
-            };
-            app.on_mouse(ev).expect("footer click");
-        };
-        click(&mut app, from);
-        assert!(!app.copy_mode, "the button switches copy mode off");
-        assert!(!load_session().copy_mode, "and persists the choice at once");
-        assert_eq!(label(&mut app).0, COPY_OFF_BUTTON, "off reads as off");
-        assert!(
-            cell(&render(&mut app, w, h), from, h - 1).modifier.contains(Modifier::REVERSED),
-            "drawn as a plain button"
-        );
-        click(&mut app, to - 1);
-        assert!(app.copy_mode && load_session().copy_mode, "the last column toggles it back on, persisted");
-        // Columns outside the button are not the button.
-        click(&mut app, from - 1);
-        click(&mut app, to);
-        assert!(app.copy_mode, "only the button's own columns toggle the mode");
-        // Alt+c is the keyboard's way to the same switch.
-        app.on_key(key(KeyCode::Char('c'), KeyModifiers::ALT)).expect("alt+c");
-        assert!(!app.copy_mode && !load_session().copy_mode, "alt+c toggles and persists");
-        app.on_key(key(KeyCode::Char('c'), KeyModifiers::ALT)).expect("alt+c");
-        assert!(app.copy_mode);
-
-        // The "✓ copied" hint lands beside the button, never over it.
-        app.flash_copy(true);
-        let buf = render(&mut app, w, h);
+    let mut app = test_app(&[1]);
+    assert!(app.copy_mode, "on by default");
+    let (w, h) = (app.sidebar_width + 80, 25);
+    app.term_width = w;
+    let (from, to) = copy_button_x(w).expect("the button fits an 80-column pane");
+    let label = |app: &mut App| {
+        let buf = render(app, w, h);
         let footer = row_text(&buf, h - 1, w);
-        let label: String = footer.chars().skip(from as usize).take((to - from) as usize).collect();
-        assert!(footer.contains("copied"), "hint shows: {footer:?}");
-        assert_eq!(label, COPY_ON_BUTTON, "hint does not cover the button: {footer:?}");
-    });
+        assert!(footer.ends_with(concat!("v", env!("CARGO_PKG_VERSION"), " ")), "version keeps the corner");
+        (
+            footer.chars().skip(from as usize).take((to - from) as usize).collect::<String>(),
+            cell(&buf, from, h - 1).bg,
+        )
+    };
+    assert_eq!(
+        label(&mut app),
+        (COPY_ON_BUTTON.to_string(), SELECT_BG),
+        "on: the selection color, at its hit-test columns"
+    );
+
+    let click = |app: &mut App, column: u16| {
+        let ev = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: app.pty_rows,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.on_mouse(ev).expect("footer click");
+    };
+    click(&mut app, from);
+    assert!(!app.copy_mode, "the button switches copy mode off");
+    assert!(!app.session.read(|s| s.copy_mode), "and persists the choice at once");
+    assert_eq!(label(&mut app).0, COPY_OFF_BUTTON, "off reads as off");
+    assert!(
+        cell(&render(&mut app, w, h), from, h - 1).modifier.contains(Modifier::REVERSED),
+        "drawn as a plain button"
+    );
+    click(&mut app, to - 1);
+    assert!(
+        app.copy_mode && app.session.read(|s| s.copy_mode),
+        "the last column toggles it back on, persisted"
+    );
+    // Columns outside the button are not the button.
+    click(&mut app, from - 1);
+    click(&mut app, to);
+    assert!(app.copy_mode, "only the button's own columns toggle the mode");
+    // Alt+c is the keyboard's way to the same switch.
+    app.on_key(key(KeyCode::Char('c'), KeyModifiers::ALT)).expect("alt+c");
+    assert!(!app.copy_mode && !app.session.read(|s| s.copy_mode), "alt+c toggles and persists");
+    app.on_key(key(KeyCode::Char('c'), KeyModifiers::ALT)).expect("alt+c");
+    assert!(app.copy_mode);
+
+    // The "✓ copied" hint lands beside the button, never over it.
+    app.flash_copy(true);
+    let buf = render(&mut app, w, h);
+    let footer = row_text(&buf, h - 1, w);
+    let label: String = footer.chars().skip(from as usize).take((to - from) as usize).collect();
+    assert!(footer.contains("copied"), "hint shows: {footer:?}");
+    assert_eq!(label, COPY_ON_BUTTON, "hint does not cover the button: {footer:?}");
 }
 
 #[test]
@@ -3044,26 +3007,23 @@ fn auto_button_marks_a_nudge_the_agent_has_not_answered() {
 fn auto_toggles_per_tab_from_its_button_and_persists() {
     // Kata ai.md: off by default on a new tab, one button per tab, and the
     // choice survives a restart via the session file.
-    let dir = tempfile::tempdir().expect("tempdir");
-    with_state_home(dir.path(), || {
-        let mut app = test_app(&[1, 1]);
-        assert!(app.tabs.iter().all(|t| !t.auto), "off by default on a new tab");
-        let span = auto_span(app.sidebar_width);
-        let click = |column: usize| MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: column as u16,
-            row: 2, // tab 0's first line, under the title and search rows
-            modifiers: KeyModifiers::NONE,
-        };
-        app.on_mouse(click(span.start)).expect("click auto");
-        assert!(app.tabs[0].auto, "the button toggles that tab's feature on");
-        assert!(!app.tabs[1].auto, "the other tab keeps its own state");
-        assert!(load_session().tabs[0].auto, "and the choice is persisted at once");
-        app.on_mouse(click(span.end - 1)).expect("click auto, last column");
-        assert!(!app.tabs[0].auto && !load_session().tabs[0].auto, "toggling back is persisted too");
-        // The click lands on the button, not the tab row under it.
-        assert!(app.dragging_tab.is_none(), "the auto button never arms a tab drag");
-    });
+    let mut app = test_app(&[1, 1]);
+    assert!(app.tabs.iter().all(|t| !t.auto), "off by default on a new tab");
+    let span = auto_span(app.sidebar_width);
+    let click = |column: usize| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: column as u16,
+        row: 2, // tab 0's first line, under the title and search rows
+        modifiers: KeyModifiers::NONE,
+    };
+    app.on_mouse(click(span.start)).expect("click auto");
+    assert!(app.tabs[0].auto, "the button toggles that tab's feature on");
+    assert!(!app.tabs[1].auto, "the other tab keeps its own state");
+    assert!(app.session.read(|s| s.tabs[0].auto), "and the choice is persisted at once");
+    app.on_mouse(click(span.end - 1)).expect("click auto, last column");
+    assert!(!app.tabs[0].auto && !app.session.read(|s| s.tabs[0].auto), "toggling back is persisted too");
+    // The click lands on the button, not the tab row under it.
+    assert!(app.dragging_tab.is_none(), "the auto button never arms a tab drag");
 }
 
 #[test]
@@ -3423,16 +3383,14 @@ fn auto_off_types_nothing_at_an_idle_agent() {
 fn persist_now_is_io_free_and_uses_caches() {
     // Persisting snapshots the 2 Hz caches — it must not re-read /proc per
     // shell (that added O(shells) IO every second).
-    let dir = tempfile::tempdir().expect("tempdir");
-    with_state_home(dir.path(), || {
-        let mut app = test_app(&[1]);
-        app.tabs[0].shells[0].cwd = Some("/tmp".into());
-        app.tabs[0].shells[0].fg_cmd = Some("make -j".into());
-        app.persist_now();
-        let saved = &app.saved_session.tabs[0].shells[0];
-        assert_eq!(saved.cwd, PathBuf::from("/tmp"), "persists the cached cwd");
-        assert_eq!(saved.cmd.as_deref(), Some("make -j"), "persists the cached command");
-    });
+    let mut app = test_app(&[1]);
+    app.tabs[0].shells[0].cwd = Some("/tmp".into());
+    app.tabs[0].shells[0].fg_cmd = Some("make -j".into());
+    app.persist_now();
+    let state = app.session.state();
+    let saved = &state.tabs[0].shells[0];
+    assert_eq!(saved.cwd, PathBuf::from("/tmp"), "persists the cached cwd");
+    assert_eq!(saved.cmd.as_deref(), Some("make -j"), "persists the cached command");
 }
 
 // ── search row (kata ui.md) ──────────────────────────────────────────────────
