@@ -2396,6 +2396,32 @@ fn mouse_drag_resizes_sidebar() {
 }
 
 #[test]
+fn alt_arrows_resize_the_sidebar_in_ricon_mode_only() {
+    let mut app = test_app(&[1]);
+    app.term_width = 80;
+    let width = app.sidebar_width;
+    let alt = |code| key(code, KeyModifiers::ALT);
+    app.focus = Focus::Tabs;
+    app.on_key(alt(KeyCode::Right)).expect("alt+right");
+    assert_eq!(app.sidebar_width, width + 1, "Alt+→ widens");
+    app.on_key(alt(KeyCode::Left)).expect("alt+left");
+    app.on_key(alt(KeyCode::Left)).expect("alt+left");
+    assert_eq!(app.sidebar_width, width - 1, "Alt+← narrows");
+    for _ in 0..100 {
+        app.on_key(alt(KeyCode::Left)).expect("alt+left");
+    }
+    assert_eq!(app.sidebar_width, MIN_SIDEBAR_WIDTH, "never below the minimum");
+    for _ in 0..100 {
+        app.on_key(alt(KeyCode::Right)).expect("alt+right");
+    }
+    assert_eq!(app.sidebar_width, 80 - MIN_PANE_WIDTH, "the pane keeps its own");
+    assert!(app.search.is_empty(), "nothing typed into the filter");
+    app.focus = Focus::Shell;
+    app.on_key(alt(KeyCode::Left)).expect("alt+left");
+    assert_eq!(app.sidebar_width, 80 - MIN_PANE_WIDTH, "in shell mode Alt+← is the shell's");
+}
+
+#[test]
 fn mouse_wheel_scrolls_tab_list_over_sidebar() {
     let mut app = test_app(&[1, 1, 1]);
     app.sidebar_rows = 11; // overflowing viewport

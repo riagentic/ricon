@@ -67,6 +67,7 @@ ricon ~/code     # base path = given directory; the first shell starts here
 | `Alt+m` | Switch shell mode ↔ ricon mode |
 | typing (ricon mode) | Filter the tabs by path |
 | `↑` / `↓` · `Enter` / `Tab` (ricon mode) | Pick a tab · go to its shell |
+| `Alt+←` / `Alt+→` (ricon mode) | Narrow / widen the sidebar |
 | `+` / `-` (ricon mode, no filter) | Unfold the active tab / fold the others; again: every tab |
 | `Esc` (ricon mode) | Reset the filter (all tabs visible), stay in ricon mode |
 | `Ctrl+f` | Ricon mode, to search tabs by path |

@@ -1904,7 +1904,12 @@ impl App {
     /// inside a filter they are typed, as paths carry dashes.
     fn on_ricon_key(&mut self, key: KeyEvent) {
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let alt = key.modifiers == KeyModifiers::ALT;
         match key.code {
+            // Alt+←/→ narrow / widen the sidebar, a column a press — in ricon
+            // mode only: in shell mode they are the shell's (word moves).
+            KeyCode::Left if alt => self.resize_sidebar(self.sidebar_width.saturating_sub(1)),
+            KeyCode::Right if alt => self.resize_sidebar(self.sidebar_width + 1),
             KeyCode::Up => self.navigate_tabs(-1),
             KeyCode::Down => self.navigate_tabs(1),
             KeyCode::Enter | KeyCode::Tab => self.focus = Focus::Shell,
@@ -1925,6 +1930,13 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Set the sidebar's width, kept between its minimum and what leaves the
+    /// pane its own.
+    fn resize_sidebar(&mut self, width: u16) {
+        let max = self.term_width.saturating_sub(MIN_PANE_WIDTH).max(MIN_SIDEBAR_WIDTH);
+        self.sidebar_width = width.clamp(MIN_SIDEBAR_WIDTH, max);
     }
 
     /// The filter changed: rebuild the shown list and, when the active tab
@@ -2272,8 +2284,7 @@ impl App {
                 return Ok(());
             }
             MouseEventKind::Drag(MouseButton::Left) if let Some(offset) = self.dragging_sidebar => {
-                let max = self.term_width.saturating_sub(MIN_PANE_WIDTH).max(MIN_SIDEBAR_WIDTH);
-                self.sidebar_width = (mouse.column + 1).saturating_sub(offset).clamp(MIN_SIDEBAR_WIDTH, max);
+                self.resize_sidebar((mouse.column + 1).saturating_sub(offset));
                 return Ok(());
             }
             MouseEventKind::Up(MouseButton::Left) if self.dragging_sidebar.is_some() => {
@@ -2979,6 +2990,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+m", "ricon mode on / off"),
     ("type (ricon mode)", "filter the tabs"),
     ("↑ / ↓ (ricon mode)", "pick a tab, Enter/Tab: go"),
+    ("Alt+← / → (ricon mode)", "narrow / widen the sidebar"),
     ("+ / - (ricon mode)", "expand active / fold others, 2×: all"),
     ("Esc (ricon mode)", "clear the filter"),
     ("Ctrl+f", "ricon mode: search tabs"),
