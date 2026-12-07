@@ -19,14 +19,13 @@ use std::{
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::{
     DefaultTerminal, Frame,
-    backend::{Backend, ClearType},
     crossterm::{
         event::{
             self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
             Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton,
             MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
-        execute, terminal,
+        execute, queue, terminal,
     },
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
@@ -252,7 +251,14 @@ fn drain_host_input() {
 /// Hand back every host-terminal mode ricon switched on. Idempotent and
 /// best-effort: it runs on the normal exit path and from the panic hook alike.
 fn release_host_terminal(enhanced: bool) {
-    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
+    // A panic mid-frame leaves a synchronized update open: end it, or the host
+    // holds its screen until its own timeout.
+    let _ = execute!(
+        std::io::stdout(),
+        terminal::EndSynchronizedUpdate,
+        DisableMouseCapture,
+        DisableBracketedPaste
+    );
     if enhanced {
         let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     }
@@ -1662,16 +1668,34 @@ impl App {
                 // glyphs the host draws at another width than unicode-width says
                 // (emoji, symbols) break that — the leftovers stayed on screen.
                 let layout = self.layout_key();
-                if layout != self.drawn_layout {
-                    self.drawn_layout = layout;
-                    // Not `terminal.clear()`: that asks the host for the cursor
-                    // position, a round trip whose reply can land among input.
-                    terminal.backend_mut().clear_region(ClearType::All)?;
-                    terminal.swap_buffers(); // the next frame diffs against a blank screen
-                    self.dirty = true;
-                }
-                if self.dirty || hint || self.drawn.elapsed() >= IDLE_FRAME {
-                    terminal.draw(|frame| draw(frame, self))?;
+                let repaint = layout != self.drawn_layout;
+                if self.dirty || repaint || hint || self.drawn.elapsed() >= IDLE_FRAME {
+                    // One frame is one synchronized update: the host shows it
+                    // whole, never half-drawn — above all never the blank screen
+                    // between a repaint's clear and its redraw, which flashed on
+                    // every tab switch. Hosts without mode 2026 ignore it.
+                    queue!(terminal.backend_mut(), terminal::BeginSynchronizedUpdate)?;
+                    if repaint {
+                        self.drawn_layout = layout;
+                        // Rewrite every cell without clearing first: a clear
+                        // shows the host a blank screen until the frame lands,
+                        // which flashed on every ↑/↓ in hosts without mode 2026.
+                        // The frame is diffed against a buffer no cell can
+                        // match, so each cell is written over whatever is there.
+                        // The trade-off, taken knowingly: the cell after a wide
+                        // glyph is never written, so a glyph the host draws
+                        // narrower than unicode-width says (VS16 emoji aside,
+                        // see `draw`) can leave the old tab's character there.
+                        terminal.current_buffer_mut().content.iter_mut().for_each(|c| {
+                            c.set_symbol(NEVER_DRAWN);
+                        });
+                        terminal.swap_buffers();
+                    }
+                    // The update is ended even when the draw fails, or the
+                    // host would hold the screen until its own timeout.
+                    let drawn = terminal.draw(|frame| draw(frame, self)).map(drop);
+                    execute!(terminal.backend_mut(), terminal::EndSynchronizedUpdate)?;
+                    drawn?;
                     self.drawn = Instant::now();
                     self.dirty = false;
                 }
@@ -2927,6 +2951,10 @@ fn draw(frame: &mut Frame, app: &mut App) {
         draw_help(frame);
     }
 }
+
+/// A noncharacter no frame ever holds: the last frame seen as all of it
+/// forces a full rewrite (see `run`).
+const NEVER_DRAWN: &str = "\u{FFFF}";
 
 /// Variation selector 16 (emoji presentation) — see `draw`.
 const VS16: char = '\u{FE0F}';
