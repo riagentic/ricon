@@ -9,7 +9,7 @@
 - the pane's first column starts a selection; the sidebar resize handle stays inside the sidebar
 - double-click selects the word under the cursor and copies it — a word keeps the punctuation that holds paths, URLs, flags and identifiers together; triple-click takes the whole logical line, soft-wrapped continuations included
 - releasing the drag copies the selection to the clipboard and to the primary selection
-- Ctrl+C and Esc are never shadowed (Esc only while the search row has focus — see Search row): they always reach the shell; with a selection live they take the highlight down on their way through (the release already copied)
+- Ctrl+C and Esc are never shadowed in shell mode (see Modes): they always reach the shell; with a selection live they take the highlight down on their way through (the release already copied)
 - the copy goes out over both routes: OSC 52 (ssh/tmux/kitty/wezterm) and the local X11/Wayland clipboard + primary selection (gnome-terminal and other VTE terminals ignore OSC 52)
 - a middle click in the pane pastes the primary selection into the shell (bracketed when the app asked for bracketed paste), as every terminal does — ricon holds the mouse, so the host terminal cannot
 - Alt+a selects the whole visible screen and copies it — "copy everything" is always drawn as a selection first, never taken behind the user's back
@@ -30,11 +30,19 @@
 - the `✓ copied` hint lands beside the button, never over it; on a footer too narrow for both button and version the button is dropped, not squeezed
 
 
+## Modes
+- two modes: shell mode (keys go to the shell or the app in it — Esc included) and ricon mode (keys drive the tab list, nothing reaches the shell)
+- Alt+` toggles the mode; Ctrl+f, a click on a tab or on the search row enter ricon mode; a click in the pane returns to shell mode
+- the sidebar title reads ` ricon · tabs ` on the active colors while in ricon mode
+- in ricon mode: ↑/↓ pick a tab among the shown ones, Enter goes to its shell, `+` expands tabs (name, shells, processes), `-` collapses them to the name row only; the choice is persisted (`#collapsed` line)
+- Esc in ricon mode resets the search: the filter is cleared and every tab is visible again; with no search active, Esc returns to shell mode
+
 ## Search row
 - before all tabs, there is one search line that filters tabs based on input
 - search row can be selected by mouse
-- search row can be selected by Ctrl+f
-- Esc in the search row cancels the search: the filter is cleared, focus returns to the shell, and the key is consumed (an agent must not see it as an interrupt); Enter keeps the filter
+- search row can be selected by Ctrl+f (enters ricon mode)
+- typing filters the tabs; when the active tab drops out, the first match is picked; Enter confirms the filter and stays in ricon mode to pick a tab
+- Esc while typing clears the filter and stays in ricon mode (the key is consumed — an agent must not see it as an interrupt)
 - clicking the pane hands typing back to the shell
 - search row has focus when app is started so after app start user can type in search immediately
 - when tabs are filtered, tab-switching (Alt+PageUp/Down, Alt+1–9) considers only visible (filtered) tabs

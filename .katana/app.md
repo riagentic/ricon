@@ -9,7 +9,7 @@
 - tabs are vertical 
 - tab states terminal number (starting by 1) and location (path) of the first shell
 - new shell can be triggered by alt+t or alt+n
-- all shortcuts of ricon's own are on alt (alt+t/alt+n new tab, alt+w close shell, alt+shift+f favorite, alt+q quit, alt+s subshell, alt+r replay, alt+c copy mode, alt+a select all, alt+? help); the one exception is ctrl+f (search) — every other ctrl key reaches the shell
+- all shortcuts of ricon's own are on alt (alt+t/alt+n new tab, alt+w close shell, alt+shift+f favorite, alt+q quit, alt+s subshell, alt+r replay, alt+c copy mode, alt+a select all, alt+? help, alt+` ricon mode); the one exception is ctrl+f (search) — every other ctrl key reaches the shell
 - alt+? (or alt+h) shows a centered cheat sheet listing every shortcut; any key or click closes it and reaches nothing else
 - tab can be selected also by alt+terminal number (for example alt+1 and alt+KP 1)
 - terminal can be selected by clicking mouse on the tab 

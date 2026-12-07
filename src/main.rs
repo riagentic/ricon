@@ -1384,10 +1384,11 @@ struct App {
     branch_sampled: Instant,
     /// Sidebar search row text: filters the tab list as it is typed.
     search: String,
-    /// Search row focused: printable keys edit the filter. Focused at app
-    /// start and via Alt+f or a click on the row; Esc/Enter or selecting a
-    /// tab returns focus to the shell.
-    search_focus: bool,
+    /// Where keys go: the shell (shell mode), the tab list (ricon mode) or the
+    /// search row inside ricon mode. See `Focus`.
+    focus: Focus,
+    /// Sidebar shows each tab's name row only (`-`), not its shells (`+`).
+    collapsed: bool,
     /// Tab indices passing the search filter, in order — the sidebar renders,
     /// scrolls and hit-tests exactly this list (`list_offset` indexes into
     /// it). Refreshed every loop turn and on every filter edit.
@@ -1480,12 +1481,25 @@ struct TabState {
 struct Session {
     tabs: Vec<TabState>,
     copy_mode: bool,
+    collapsed: bool,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Self { tabs: Vec::new(), copy_mode: true }
+        Self { tabs: Vec::new(), copy_mode: true, collapsed: false }
     }
+}
+
+/// Where keys go. `Shell`: everything the app does not claim reaches the
+/// active shell, Esc included (shell mode). `Tabs`: ricon mode — ↑/↓ pick a
+/// tab, `+`/`-` expand/collapse, Enter returns to the shell, Esc clears the
+/// search (or, with none, returns to the shell); nothing reaches the shell.
+/// `Search`: ricon mode with the search row typing.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Focus {
+    Shell,
+    Tabs,
+    Search,
 }
 
 impl App {
@@ -1510,7 +1524,8 @@ impl App {
             branch_cwd: None,
             branch_sampled: Instant::now(),
             search: String::new(),
-            search_focus: true,
+            focus: Focus::Search,
+            collapsed: false,
             shown: Vec::new(),
             proc_cursor: 0,
             reaped: Instant::now(),
@@ -1544,6 +1559,7 @@ impl App {
         // dropped entirely.
         let session = load_session();
         app.copy_mode = session.copy_mode;
+        app.collapsed = session.collapsed;
         let restored: Vec<TabState> = session
             .tabs
             .into_iter()
@@ -1824,13 +1840,17 @@ impl App {
         }
         // Every shortcut of ricon's own lives on Alt (kata app.md) bar Ctrl+f
         // (search), so Ctrl keys reach the shell untouched — Ctrl+C is always
-        // SIGINT, never a copy (releasing the drag already copied). Esc is
-        // never shadowed either (outside the search row): with a selection live, both merely take the highlight down
-        // on their way through.
+        // SIGINT, never a copy (releasing the drag already copied). In shell
+        // mode Esc is never shadowed either: with a selection live, both
+        // merely take the highlight down on their way through.
         // Ctrl+Alt+letter is the app's (Emacs/readline C-M- bindings): only a
         // bare Alt chord is ricon's.
         let ours = alt && !ctrl;
         match key.code {
+            // Alt+` flips between shell mode and ricon mode from anywhere.
+            KeyCode::Char('`') if ours => {
+                self.focus = if self.focus == Focus::Shell { Focus::Tabs } else { Focus::Shell };
+            }
             // Alt+c toggles copy mode from the keyboard (the footer button does
             // the same with the mouse); Alt+a selects the whole visible screen
             // and copies it — "copy everything", but shown before it is taken.
@@ -1842,9 +1862,9 @@ impl App {
             // nothing; it must never take every other tab down with it.
             KeyCode::Char('t' | 'T' | 'n' | 'N') if ours => self.open_tab().unwrap_or_default(),
             KeyCode::Char('w' | 'W') if ours => self.close_active(),
-            // Ctrl+f focuses the search row — the one Ctrl chord ricon takes;
-            // Alt+f (readline forward-word) goes to the shell.
-            KeyCode::Char('f') if ctrl && !alt => self.search_focus = true,
+            // Ctrl+f opens the search row in ricon mode — the one Ctrl chord
+            // ricon takes; Alt+f (readline forward-word) goes to the shell.
+            KeyCode::Char('f') if ctrl && !alt => self.focus = Focus::Search,
             KeyCode::Char('F') if ours => self.toggle_favorite(),
             KeyCode::Char('s' | 'S') if ours => self.open_subshell().unwrap_or_default(),
             KeyCode::Char('r' | 'R') if ours => self.tabs[self.active].active_shell_mut().replay(),
@@ -1860,26 +1880,7 @@ impl App {
             }
             KeyCode::PageDown if ours => self.navigate_tabs(1),
             KeyCode::PageUp if ours => self.navigate_tabs(-1),
-            // Search row editing while it has focus: printable keys build the
-            // filter, Backspace erases, Enter keeps the filter and hands focus
-            // back to the shell. Esc cancels the search: the filter is cleared
-            // and the key is consumed — an agent must not read it as an
-            // interrupt the user never meant for it.
-            KeyCode::Enter if self.search_focus => self.search_focus = false,
-            KeyCode::Esc if self.search_focus => {
-                self.search_focus = false;
-                self.search.clear();
-                self.selection = None;
-                self.refresh_shown();
-            }
-            KeyCode::Backspace if self.search_focus => {
-                self.search.pop();
-                self.refresh_shown();
-            }
-            KeyCode::Char(c) if self.search_focus && !ctrl && !alt => {
-                self.search.push(c);
-                self.refresh_shown();
-            }
+            _ if self.focus != Focus::Shell => self.on_ricon_key(key),
             _ => {
                 if matches!(key.code, KeyCode::Esc) {
                     self.selection = None; // the highlight goes; the key still goes through
@@ -1894,6 +1895,58 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// A key in ricon mode (kata ui.md): it never reaches the shell. ↑/↓ pick
+    /// a tab among the shown ones, `+`/`-` expand/collapse the list, Enter
+    /// confirms (the search, then the tab), Esc clears the search — every tab
+    /// shows again — or, with no search, returns to the shell. While the search
+    /// row has focus, printable keys and Backspace edit the filter.
+    fn on_ricon_key(&mut self, key: KeyEvent) {
+        let typing = self.focus == Focus::Search;
+        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Up => self.navigate_tabs(-1),
+            KeyCode::Down => self.navigate_tabs(1),
+            KeyCode::Enter if typing => self.focus = Focus::Tabs,
+            KeyCode::Enter => self.focus = Focus::Shell,
+            KeyCode::Esc if typing || !self.search.is_empty() => {
+                self.focus = Focus::Tabs;
+                self.search.clear();
+                self.selection = None;
+                self.refresh_shown();
+            }
+            KeyCode::Esc => self.focus = Focus::Shell,
+            KeyCode::Backspace if typing => {
+                self.search.pop();
+                self.filter_changed();
+            }
+            KeyCode::Char(c) if typing && plain => {
+                self.search.push(c);
+                self.filter_changed();
+            }
+            KeyCode::Char('+' | '=') if plain => self.set_collapsed(false),
+            KeyCode::Char('-') if plain => self.set_collapsed(true),
+            _ => {}
+        }
+    }
+
+    /// The filter changed: rebuild the shown list and, when the active tab
+    /// dropped out of it, pick the first match — so ↑/↓ and Enter act on what
+    /// is on screen.
+    fn filter_changed(&mut self) {
+        self.refresh_shown();
+        if !self.shown.contains(&self.active)
+            && let Some(&first) = self.shown.first()
+        {
+            self.active = first;
+        }
+    }
+
+    /// Expand (`false`) or collapse (`true`) the tab list, persisted at once.
+    fn set_collapsed(&mut self, collapsed: bool) {
+        self.collapsed = collapsed;
+        self.persist_now();
     }
 
     /// Switch copy mode (kata ui.md) and persist the choice at once, like the
@@ -1951,7 +2004,12 @@ impl App {
     /// Total rows every shown tab would occupy — tabs have variable height
     /// (four rows plus two per subshell), so this is a sum, not a count × 4.
     fn content_rows(&self) -> usize {
-        self.shown.iter().map(|&i| self.tabs[i].rows() as usize).sum()
+        self.shown.iter().map(|&i| self.tab_rows(i)).sum()
+    }
+
+    /// Sidebar rows tab `i` takes: its name row alone when collapsed.
+    fn tab_rows(&self, i: usize) -> usize {
+        if self.collapsed { 1 } else { self.tabs[i].rows() as usize }
     }
 
     /// Tab index under sidebar row `row`: walk shown-tab heights from the
@@ -1977,6 +2035,9 @@ impl App {
         let mut r = (row as usize).checked_sub(2)?;
         for (&i, h) in self.drawn_tabs() {
             let tab = &self.tabs[i];
+            if r < h && self.collapsed {
+                return Some((i, tab.active, false)); // the name row stands for the tab
+            }
             if r < h {
                 // Local row 0 is the tab name and the last row is the blank
                 // separator; both belong to the parent and carry no icon.
@@ -2047,7 +2108,7 @@ impl App {
         let vp = self.viewport_rows();
         let mut used = 0;
         self.shown.get(self.list_offset..).unwrap_or_default().iter().map_while(move |i| {
-            let h = self.tabs[*i].rows() as usize;
+            let h = self.tab_rows(*i);
             used += h;
             (used <= vp).then_some((i, h))
         })
@@ -2059,8 +2120,8 @@ impl App {
         let vp = self.viewport_rows();
         let mut used = 0;
         let mut i = self.shown.len();
-        while i > 0 && used + self.tabs[self.shown[i - 1]].rows() as usize <= vp {
-            used += self.tabs[self.shown[i - 1]].rows() as usize;
+        while i > 0 && used + self.tab_rows(self.shown[i - 1]) <= vp {
+            used += self.tab_rows(self.shown[i - 1]);
             i -= 1;
         }
         i
@@ -2089,8 +2150,7 @@ impl App {
         // Scroll down just enough that the active tab's last row is on screen.
         let vp = self.viewport_rows();
         while self.list_offset < pos {
-            let used: usize =
-                self.shown[self.list_offset..=pos].iter().map(|&i| self.tabs[i].rows() as usize).sum();
+            let used: usize = self.shown[self.list_offset..=pos].iter().map(|&i| self.tab_rows(i)).sum();
             if used <= vp {
                 break;
             }
@@ -2203,17 +2263,18 @@ impl App {
                 } else if let Some((index, shell)) = self.replay_at(mouse.row, mouse.column) {
                     self.active = index;
                     self.tabs[index].active = shell;
-                    self.search_focus = false;
+                    self.focus = Focus::Shell; // the command runs in the shell
                     self.tabs[index].shells[shell].replay();
                 } else if mouse.row == 1 {
-                    self.search_focus = true;
+                    self.focus = Focus::Search;
                 } else if let Some((index, shell)) = self.shell_at_row(mouse.row)
                     && index < self.tabs.len()
                 {
+                    // Picking a tab with the mouse is ricon mode: ↑/↓ go on from here.
                     self.active = index;
                     self.tabs[index].active = shell;
                     self.dragging_tab = Some(index);
-                    self.search_focus = false;
+                    self.focus = Focus::Tabs;
                 }
                 return Ok(());
             }
@@ -2268,6 +2329,10 @@ impl App {
             _ => {}
         }
         if mouse.column >= self.sidebar_width && mouse.row < self.pty_rows {
+            // A press in the pane hands typing back to the shell.
+            if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                self.focus = Focus::Shell;
+            }
             let modes = self.tabs[self.active].active_shell().modes();
             let grabbed = modes.mouse_mode != MouseProtocolMode::None;
             // Copy mode and the Alt (Shift) bypass both hand the pane's left
@@ -2305,7 +2370,6 @@ impl App {
                     // gestures every terminal has, reconstructed from timing
                     // because hosts only ever report single presses.
                     MouseEventKind::Down(MouseButton::Left) => {
-                        self.search_focus = false; // typing goes where the user clicked
                         let cell = (mouse.row, mouse.column - self.sidebar_width);
                         let shell = (self.active, self.tabs[self.active].active);
                         match self.click_count(cell) {
@@ -2504,7 +2568,7 @@ impl App {
                 auto: t.auto,
             })
             .collect();
-        let session = Session { tabs, copy_mode: self.copy_mode };
+        let session = Session { tabs, copy_mode: self.copy_mode, collapsed: self.collapsed };
         if session != self.saved_session {
             save_session(&session);
             self.saved_session = session;
@@ -2716,14 +2780,20 @@ fn draw(frame: &mut Frame, app: &mut App) {
         Layout::horizontal([Constraint::Length(app.sidebar_width), Constraint::Min(1)]).areas(body);
 
     // Sidebar: the " ricon " title row, then the search row, then the tabs.
-    let block = Block::new().borders(Borders::RIGHT).title(Line::from(" ricon ").bold().centered());
+    // The title marks ricon mode: highlighted while keys drive the tab list.
+    let title = match app.focus {
+        Focus::Shell => Line::from(" ricon ").bold(),
+        _ => Line::from(" ricon · tabs ").bold().style(Style::new().bg(ACTIVE_BG).fg(ACTIVE_FG)),
+    };
+    let block = Block::new().borders(Borders::RIGHT).title(title.centered());
     let inner = block.inner(sidebar);
     frame.render_widget(block, sidebar);
     let [search_area, list_area] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
     // Search row (kata ui.md): filters the tab list as it is typed; a block
     // caret marks focus (app start, Alt+f, or a click on the row).
-    let caret = if app.search_focus { "█" } else { "" };
-    let search_style = if app.search_focus { Style::new().bold() } else { Style::new().fg(Color::DarkGray) };
+    let typing = app.focus == Focus::Search;
+    let caret = if typing { "█" } else { "" };
+    let search_style = if typing { Style::new().bold() } else { Style::new().fg(Color::DarkGray) };
     frame.render_widget(Line::styled(format!(" ⌕ {}{caret}", app.search), search_style), search_area);
     // `list_offset` is the authoritative scroll position: the wheel moves it
     // and a changed active tab is revealed into it (see `reveal_active`), so
@@ -2735,8 +2805,9 @@ fn draw(frame: &mut Frame, app: &mut App) {
     app.sidebar_rows = sidebar.height;
     app.list_offset = app.list_offset.min(app.max_offset());
     let visible = app.visible_tabs();
-    let items =
-        app.shown[visible].iter().map(|&i| tab_item(i, &app.tabs[i], i == app.active, app.sidebar_width));
+    let items = app.shown[visible]
+        .iter()
+        .map(|&i| tab_item(i, &app.tabs[i], i == app.active, app.sidebar_width, app.collapsed));
     frame.render_widget(List::new(items), list_area);
 
     app.sync_selection();
@@ -2830,7 +2901,11 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+↑ / Alt+↓", "previous / next shell"),
     ("Alt+PgUp / PgDn", "previous / next tab"),
     ("Alt+1 … Alt+9", "tab by number"),
-    ("Ctrl+f", "search tabs (Esc clears)"),
+    ("Alt+`", "ricon mode on / off"),
+    ("↑ / ↓ (ricon mode)", "pick a tab, Enter: go"),
+    ("+ / - (ricon mode)", "expand / collapse tabs"),
+    ("Esc (ricon mode)", "clear search / back"),
+    ("Ctrl+f", "search tabs, Enter: keep"),
     ("Alt+Shift+f", "favorite (pinned on top)"),
     ("Alt+r", "replay the last command"),
     ("Alt+c", "copy mode on / off"),
@@ -3595,7 +3670,7 @@ fn git_branch(dir: &Path) -> Option<String> {
 /// `│` as their first character (the last row included). Only the active tab is
 /// painted — the pastel `ACTIVE_BG` under dark text; every other tab draws on
 /// the terminal's own colors (kata app.md).
-fn tab_item(index: usize, tab: &Tab, is_active: bool, width: u16) -> ListItem<'static> {
+fn tab_item(index: usize, tab: &Tab, is_active: bool, width: u16, collapsed: bool) -> ListItem<'static> {
     let style = if is_active { Style::new().bg(ACTIVE_BG).fg(ACTIVE_FG) } else { Style::new() };
     // The spinner is white (kata app.md) — except on the pastel, where white
     // would vanish: there it takes the tab's dark text color.
@@ -3667,6 +3742,10 @@ fn tab_item(index: usize, tab: &Tab, is_active: bool, width: u16) -> ListItem<'s
             (false, _) => (AUTO_OFF_BG, AUTO_OFF_FG),
         };
         first.push(Span::styled(AUTO_BUTTON, Style::new().bg(bg).fg(fg)));
+    }
+    // Collapsed (`-`): the name row alone stands for the tab.
+    if collapsed {
+        return ListItem::new(Line::from(first)).style(style);
     }
     // Parent rows: name, path, process (+ spinner). The blank separator is
     // pushed last (after any subshells) so it always divides this tab's last
@@ -3903,6 +3982,8 @@ fn abbreviate_home(path: &str) -> String {
 /// `#copy off` records copy mode switched off (on is the default and is not
 /// written).
 const COPY_OFF_LINE: &str = "#copy off";
+/// `#collapsed`: the tab list shows name rows only (expanded is the default).
+const COLLAPSED_LINE: &str = "#collapsed";
 
 fn session_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
@@ -3920,6 +4001,7 @@ fn load_session() -> Session {
     let text = session_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let mut tabs: Vec<TabState> = Vec::new();
     let copy_mode = !text.lines().any(|l| l == COPY_OFF_LINE);
+    let collapsed = text.lines().any(|l| l == COLLAPSED_LINE);
     for line in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
         // Strip the leading marker chars (order-independent); the path that
         // follows is absolute, so it never begins with one of them.
@@ -3962,7 +4044,7 @@ fn load_session() -> Session {
             }),
         }
     }
-    Session { tabs, copy_mode }
+    Session { tabs, copy_mode, collapsed }
 }
 
 /// Flatten `s` to a single session-file field: the format is one line per
@@ -4005,6 +4087,9 @@ fn save_session(session: &Session) {
     let mut body: Vec<String> = Vec::new();
     if !session.copy_mode {
         body.push(COPY_OFF_LINE.to_string());
+    }
+    if session.collapsed {
+        body.push(COLLAPSED_LINE.to_string());
     }
     for tab in &session.tabs {
         for (i, shell) in tab.shells.iter().enumerate() {

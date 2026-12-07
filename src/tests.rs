@@ -144,7 +144,8 @@ fn test_app(shell_counts: &[usize]) -> App {
         branch_cwd: None,
         branch_sampled: Instant::now(),
         search: String::new(),
-        search_focus: true,
+        focus: Focus::Search,
+        collapsed: false,
         shown: Vec::new(),
         proc_cursor: 0,
         reaped: Instant::now(),
@@ -633,7 +634,7 @@ fn session_roundtrip_preserves_everything() {
     // shell are all persisted and restored.
     let dir = tempfile::tempdir().expect("tempdir");
     with_state_home(dir.path(), || {
-        let session = Session { tabs: sample_states(), copy_mode: true };
+        let session = Session { tabs: sample_states(), copy_mode: true, collapsed: false };
         save_session(&session);
         assert_eq!(load_session(), session);
         // Copy mode off is the one app-wide setting the file carries (kata
@@ -643,6 +644,10 @@ fn session_roundtrip_preserves_everything() {
         assert_eq!(load_session(), off);
         let text = std::fs::read_to_string(session_path().expect("path")).expect("file");
         assert!(text.starts_with(COPY_OFF_LINE), "the setting line leads the file: {text:?}");
+        // So is a collapsed tab list (`-`); expanded is the default.
+        let collapsed = Session { collapsed: true, ..off };
+        save_session(&collapsed);
+        assert_eq!(load_session(), collapsed);
     });
 }
 
@@ -651,7 +656,7 @@ fn session_file_and_folder_are_private_whatever_the_umask() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("tempdir");
     with_state_home(dir.path(), || {
-        save_session(&Session { tabs: sample_states(), copy_mode: true });
+        save_session(&Session { tabs: sample_states(), copy_mode: true, collapsed: false });
         let path = session_path().expect("path");
         let mode = |p: &Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600, "commands can carry secrets");
@@ -780,7 +785,7 @@ fn session_survives_a_command_carrying_newlines_and_tabs() {
             favorite: false,
             auto: true,
         }];
-        save_session(&Session { tabs: states, copy_mode: true });
+        save_session(&Session { tabs: states, ..Session::default() });
         let back = load_session().tabs;
         assert_eq!(back.len(), 1, "one shell persisted stays one tab, got {back:#?}");
         assert_eq!(back[0].shells.len(), 1);
@@ -1012,7 +1017,7 @@ fn ctrl_c_is_never_shadowed_and_takes_the_highlight_down() {
     );
     // Esc from the search row (focused at startup) cancels the search: it
     // hands focus back and drops the highlight too.
-    app.search_focus = true;
+    app.focus = Focus::Search;
     app.selection = Some(Selection {
         shell: (0, 0),
         anchor: (row as isize, col),
@@ -1023,7 +1028,7 @@ fn ctrl_c_is_never_shadowed_and_takes_the_highlight_down() {
         text: None,
     });
     app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)).expect("esc");
-    assert!(!app.search_focus, "esc leaves the search row");
+    assert_eq!(app.focus, Focus::Tabs, "esc leaves the search row, still in ricon mode");
     assert!(app.selection.is_none(), "esc drops the selection");
 }
 
@@ -2120,7 +2125,7 @@ fn alt_shortcuts_open_and_close_tabs_focus_search_and_mark_favorites() {
     // Alt+Shift+f marks a favorite; the Ctrl keys they used to shadow reach
     // the shell.
     let mut app = test_app(&[1]);
-    app.search_focus = false;
+    app.focus = Focus::Shell;
     app.on_key(key(KeyCode::Char('t'), KeyModifiers::ALT)).expect("alt+t");
     app.on_key(key(KeyCode::Char('n'), KeyModifiers::ALT)).expect("alt+n");
     assert_eq!(app.tabs.len(), 3, "alt+t and alt+n each open a tab");
@@ -2138,13 +2143,13 @@ fn alt_shortcuts_open_and_close_tabs_focus_search_and_mark_favorites() {
     );
     app.on_key(key(KeyCode::Char('F'), KeyModifiers::ALT | KeyModifiers::SHIFT)).expect("alt+shift+f");
     assert!(app.tabs[0].favorite, "alt+shift+f marks the favorite");
-    assert!(!app.search_focus, "and does not touch the search row");
+    assert_eq!(app.focus, Focus::Shell, "and does not touch the search row");
     app.on_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL)).expect("ctrl+f");
-    assert!(app.search_focus, "ctrl+f focuses the search row");
+    assert_eq!(app.focus, Focus::Search, "ctrl+f focuses the search row");
     app.on_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL)).expect("ctrl+f again");
     assert!(app.tabs[0].favorite, "ctrl+f never toggles the favorite");
     // Ctrl+t reaches the shell now (bash swaps the two characters before the cursor).
-    app.search_focus = false;
+    app.focus = Focus::Shell;
     let shell = app.tabs[0].active_shell();
     assert!(wait_for(|| shell.activity.load(Ordering::Relaxed) > 0, Duration::from_secs(10)), "prompt");
     app.write_active(b"ab");
@@ -2161,7 +2166,7 @@ fn alt_shortcuts_open_and_close_tabs_focus_search_and_mark_favorites() {
 fn quit_dialog_arrows_toggle_enter_confirms_esc_cancels() {
     // Kata app.md: Ctrl+q asks for confirmation; only YES + Enter quits.
     let mut app = test_app(&[1]);
-    app.search_focus = false;
+    app.focus = Focus::Shell;
     app.on_key(key(KeyCode::Char('q'), KeyModifiers::ALT)).expect("alt+q");
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE)).expect("enter");
     assert!(!app.quit, "Enter on the preselected NO does not quit");
@@ -2702,7 +2707,7 @@ fn alt_question_mark_shows_the_cheat_sheet_until_any_key() {
     // Kata app.md: Alt+? (or Alt+h) lists every shortcut; the next key or
     // click closes it, and nothing leaks to the shell meanwhile.
     let mut app = test_app(&[1]);
-    app.search_focus = false;
+    app.focus = Focus::Shell;
     let shell = app.tabs[0].active_shell();
     assert!(wait_for(|| shell.activity.load(Ordering::Relaxed) > 0, Duration::from_secs(10)), "prompt");
     thread::sleep(Duration::from_millis(200)); // let the prompt land whole
@@ -3436,7 +3441,7 @@ fn persist_now_is_io_free_and_uses_caches() {
 fn search_starts_focused_and_filters_tabs() {
     // Kata: the search row has focus when the app starts and filters tabs.
     let mut app = test_app(&[1, 1, 1]);
-    assert!(app.search_focus, "focused at start");
+    assert_eq!(app.focus, Focus::Search, "focused at start");
     app.tabs[0].shells[0].cwd = Some("/tmp/alpha".into());
     app.tabs[1].shells[0].cwd = Some("/tmp/beta".into());
     app.tabs[2].shells[0].cwd = Some("/tmp/gamma-beta".into());
@@ -3452,12 +3457,12 @@ fn search_starts_focused_and_filters_tabs() {
     assert!(row_text(&buf, 1, W).contains("⌕ bet█"), "typed filter with caret");
     assert!(row_text(&buf, 2, W).contains("beta"), "first shown tab is the match");
     assert_eq!(app.tab_at_row(2), Some(1), "hit-testing follows the filter");
-    // Enter keeps the filter and returns focus to the shell; typing no longer
-    // edits the filter.
+    // Enter keeps the filter and stays in ricon mode to pick a tab; typing no
+    // longer edits the filter.
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE)).expect("enter");
-    assert!(!app.search_focus);
-    app.on_key(key(KeyCode::Char('x'), KeyModifiers::NONE)).expect("shell key");
-    assert_eq!(app.search, "bet", "unfocused typing goes to the shell");
+    assert_eq!(app.focus, Focus::Tabs);
+    app.on_key(key(KeyCode::Char('x'), KeyModifiers::NONE)).expect("swallowed");
+    assert_eq!(app.search, "bet", "unfocused typing never edits the filter");
     // Empty filter shows every tab again.
     app.search.clear();
     app.refresh_shown();
@@ -3468,13 +3473,15 @@ fn search_starts_focused_and_filters_tabs() {
 fn search_focus_via_ctrl_f_mouse_and_tab_click() {
     // Kata: search row selectable by Ctrl+F and by mouse.
     let mut app = test_app(&[1, 1]);
-    app.search_focus = false;
+    app.focus = Focus::Shell;
     app.on_key(key(KeyCode::Char('f'), KeyModifiers::ALT)).expect("alt+f");
-    assert!(!app.search_focus, "Alt+f is the shell's (forward-word)");
+    assert_eq!(app.focus, Focus::Shell, "Alt+f is the shell's (forward-word)");
     app.on_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL)).expect("ctrl+f");
-    assert!(app.search_focus, "Ctrl+f focuses the search row");
+    assert_eq!(app.focus, Focus::Search, "Ctrl+f focuses the search row");
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE)).expect("enter");
-    assert!(!app.search_focus, "Enter hands focus back");
+    assert_eq!(app.focus, Focus::Tabs, "Enter confirms the search, ricon mode stays");
+    app.on_key(key(KeyCode::Enter, KeyModifiers::NONE)).expect("enter");
+    assert_eq!(app.focus, Focus::Shell, "Enter again goes to the tab's shell");
     let down = |row| MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 3,
@@ -3482,12 +3489,12 @@ fn search_focus_via_ctrl_f_mouse_and_tab_click() {
         modifiers: KeyModifiers::NONE,
     };
     app.on_mouse(down(1)).expect("click search row");
-    assert!(app.search_focus, "mouse click focuses the search row");
+    assert_eq!(app.focus, Focus::Search, "mouse click focuses the search row");
     app.on_mouse(down(2)).expect("click a tab");
-    assert!(!app.search_focus, "selecting a tab unfocuses the search");
-    app.search_focus = true;
+    assert_eq!(app.focus, Focus::Tabs, "selecting a tab is ricon mode");
+    app.focus = Focus::Search;
     app.on_mouse(MouseEvent { column: SIDEBAR_WIDTH + 5, ..down(5) }).expect("click the pane");
-    assert!(!app.search_focus, "clicking the pane hands typing back to the shell");
+    assert_eq!(app.focus, Focus::Shell, "clicking the pane hands typing back to the shell");
 }
 
 #[test]
@@ -3502,7 +3509,7 @@ fn esc_cancels_the_search_and_is_consumed() {
     }
     assert_eq!(app.shown, vec![1]);
     app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)).expect("esc");
-    assert!(!app.search_focus, "esc leaves the search row");
+    assert_eq!(app.focus, Focus::Tabs, "esc leaves the search row, still in ricon mode");
     assert!(app.search.is_empty(), "esc clears the filter");
     assert_eq!(app.shown, vec![0, 1], "every tab is back");
     assert!(
@@ -4121,7 +4128,7 @@ fn ctrl_symbols_send_the_bytes_a_terminal_sends() {
 #[test]
 fn ctrl_alt_chords_reach_the_app() {
     let mut app = test_app(&[1]);
-    app.search_focus = false;
+    app.focus = Focus::Shell;
     app.on_key(key(KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT)).expect("C-M-t");
     assert_eq!(app.tabs.len(), 1, "Ctrl+Alt+t is the app's, not a new tab");
     app.on_key(key(KeyCode::Char('t'), KeyModifiers::ALT)).expect("M-t");
@@ -4480,4 +4487,71 @@ fn closing_a_shell_removes_it_at_once() {
     app.close_active();
     assert_eq!(app.tabs.len(), 1, "the tab went with its last shell");
     assert_eq!(app.active, 0);
+}
+
+// ── ricon mode (kata ui.md) ──────────────────────────────────────────────────
+
+#[test]
+fn ricon_mode_picks_tabs_and_esc_belongs_to_the_shell_outside_it() {
+    let mut app = test_app(&[1, 1, 1]);
+    app.focus = Focus::Shell;
+    app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)).expect("esc");
+    assert_eq!(app.focus, Focus::Shell, "Esc in shell mode is the shell's");
+    app.on_key(key(KeyCode::Char('`'), KeyModifiers::ALT)).expect("alt+`");
+    assert_eq!(app.focus, Focus::Tabs, "Alt+` enters ricon mode");
+    app.on_key(key(KeyCode::Down, KeyModifiers::NONE)).expect("down");
+    app.on_key(key(KeyCode::Down, KeyModifiers::NONE)).expect("down");
+    assert_eq!(app.active, 2, "↓ picks the next tab");
+    app.on_key(key(KeyCode::Up, KeyModifiers::NONE)).expect("up");
+    assert_eq!(app.active, 1, "↑ the previous one");
+    app.on_key(key(KeyCode::Char('x'), KeyModifiers::NONE)).expect("x");
+    assert!(
+        app.tabs[1].active_shell().last_input.elapsed() > Duration::from_secs(60),
+        "nothing reaches the shell in ricon mode"
+    );
+    app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)).expect("esc");
+    assert_eq!(app.focus, Focus::Shell, "Esc with no search goes back to the shell");
+    app.on_key(key(KeyCode::Char('`'), KeyModifiers::ALT)).expect("alt+`");
+    app.on_key(key(KeyCode::Char('`'), KeyModifiers::ALT)).expect("alt+`");
+    assert_eq!(app.focus, Focus::Shell, "Alt+` toggles back");
+}
+
+#[test]
+fn ricon_mode_search_then_esc_shows_every_tab() {
+    let mut app = test_app(&[1, 1, 1]);
+    app.tabs[0].shells[0].cwd = Some("/tmp/alpha".into());
+    app.tabs[1].shells[0].cwd = Some("/tmp/beta".into());
+    app.tabs[2].shells[0].cwd = Some("/tmp/gamma-beta".into());
+    app.focus = Focus::Shell;
+    app.on_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL)).expect("ctrl+f");
+    for c in "beta".chars() {
+        app.on_key(key(KeyCode::Char(c), KeyModifiers::NONE)).expect("type");
+    }
+    assert_eq!(app.active, 1, "the first match is picked");
+    app.on_key(key(KeyCode::Enter, KeyModifiers::NONE)).expect("confirm");
+    app.on_key(key(KeyCode::Down, KeyModifiers::NONE)).expect("down");
+    assert_eq!(app.active, 2, "↓ walks the matches only");
+    app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)).expect("esc");
+    assert!(app.search.is_empty(), "Esc resets the filter");
+    assert_eq!(app.shown, vec![0, 1, 2], "every tab is visible again");
+    assert_eq!(app.focus, Focus::Tabs, "still in ricon mode");
+    assert_eq!(app.active, 2, "the picked tab stays picked");
+}
+
+#[test]
+fn minus_collapses_to_name_rows_and_plus_expands() {
+    let mut app = test_app(&[2, 1]);
+    app.focus = Focus::Tabs;
+    let expanded = app.content_rows();
+    app.on_key(key(KeyCode::Char('-'), KeyModifiers::NONE)).expect("-");
+    assert!(app.collapsed);
+    assert_eq!(app.content_rows(), 2, "one row per tab");
+    assert_eq!(app.tab_at_row(3), Some(1), "rows hit the right tab");
+    assert_eq!(app.shell_at_row(2), Some((0, app.tabs[0].active)), "and keep its shell");
+    let buf = render(&mut app, W, H);
+    assert!(row_text(&buf, 3, W).contains('2'), "the second tab's name sits on row 3");
+    assert!(!row_text(&buf, 4, W).contains('└'), "no shell rows below it");
+    app.on_key(key(KeyCode::Char('+'), KeyModifiers::SHIFT)).expect("+");
+    assert!(!app.collapsed);
+    assert_eq!(app.content_rows(), expanded);
 }
